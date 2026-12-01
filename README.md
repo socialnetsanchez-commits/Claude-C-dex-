@@ -4,7 +4,7 @@
 |---|---|
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
-| [`CH_Footprint_Signals.pine`](CH_Footprint_Signals.pine) | **CH Footprint Signals by Sanchez.** Construye el footprint de cada vela con velas de segundos y marca con una burbuja el precio exacto de la absorción, los imbalances apilados o la agresión, con el color de la orden (verde compra, rojo venta), entrada, stop y objetivos. Pensado para Alertsify; también vale para TradingView con cualquier plan. |
+| [`CH_Footprint_Signals.pine`](CH_Footprint_Signals.pine) | **CH Footprint Signals by Sanchez.** Construye el footprint de cada vela con velas de segundos y marca con una burbuja los clímax de volumen agresivo que se agotan (señal AGOTAMIENTO, probada con datos reales de order flow), con el color de la orden (verde compra, rojo venta), entrada, stop, objetivos y una tabla que mide el acierto en tu gráfico. Pensado para Alertsify; también vale para TradingView con cualquier plan. |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
@@ -139,105 +139,150 @@ Nuevo OB alcista/bajista · Nuevo OB A+ · Precio vuelve a un OB alcista/bajista
 
 ## CH Footprint Signals by Sanchez
 
-Construye el **footprint** de cada vela (compras y ventas agresivas por fila de precio, delta, POC e imbalances) y, cuando el order flow muestra un movimiento relevante, dibuja una **burbuja en el precio exacto** donde ocurre:
+Construye el **footprint** de cada vela (compras y ventas agresivas por fila de precio, delta, POC e imbalances) y marca con una **burbuja el precio exacto** donde aparece la señal:
 
 - **Verde = COMPRA (BUY).** **Rojo = VENTA (SELL).**
-- **Tamaño de la burbuja = fuerza** de la señal (0-100).
-- **Al pasar el ratón** por la burbuja ves todo: tipo, precio, entrada, stop, TP1/TP2, delta, volumen y por qué salió.
+- **Tamaño de la burbuja = volumen relativo** del clímax. Es solo informativo: en las pruebas, más volumen no dio mejores resultados.
+- **Al pasar el ratón** por la burbuja ves todo: tipo, precio, entrada, stop (en precio y en ATR), TP1/TP2, delta, volumen y por qué salió.
+- **Tabla "Resultados en este gráfico"**: mide el acierto de cada señal en tu propio gráfico.
+
+### Señal principal: AGOTAMIENTO
+
+Es la única de las tres señales originales que pasó las pruebas con datos reales.
+
+| | BUY | SELL |
+|---|---|---|
+| **Qué pasa** | Clímax **vendedor**: volumen ≥ 2× la media, delta ≤ −20 %, cierre en el 30 % inferior de la vela y nuevo mínimo de 10 velas | Clímax **comprador**: volumen ≥ 2×, delta ≥ +20 %, cierre en el 30 % superior y nuevo máximo de 10 velas |
+| **Idea** | Los vendedores agresivos que entraron tarde quedan atrapados | Los compradores agresivos que entraron tarde quedan atrapados |
+| **Entrada** | Cierre de la vela del clímax | Cierre de la vela del clímax |
+| **Stop** | Bajo el mínimo + 0,05 ATR (mínimo 0,2 ATR de riesgo) | Sobre el máximo + 0,05 ATR |
+| **Se descarta si** | El stop queda a más de 0,6 ATR | Igual |
+| **Objetivos** | TP1 = 1R, **TP2 = 2R** (el que dejó ventaja con costes) | Igual |
+| **Burbuja** | En la fila con más ventas agresivas de la parte baja | En la fila con más compras agresivas de la parte alta |
+
+Se opera **en contra** del clímax. Es lo contrario de la antigua señal AGRESIÓN, que seguía al clímax y perdía en todas las pruebas.
+
+**ABSORCIÓN** y **STACK IMB** siguen en el indicador, pero **desactivadas** y marcadas como experimentales. Actívalas solo para medirlas en tu gráfico con la tabla de resultados.
+
+### Cómo se probó
+
+- **Datos:** BTC/USDT y ETH/USDT de Binance, julio-octubre de 2026, **velas de 1 segundo con el volumen agresor real** (21 millones de velas). Con eso se construyó el footprint real y el footprint aproximado del indicador.
+- **Medición:** cada señal se resolvió segundo a segundo. Si stop y objetivo se tocaban en el mismo segundo, contaba como pérdida. Plazo máximo: 48 velas.
+- **Separación:** se eligió con el 60 % inicial (dentro de muestra) y se comprobó con el 40 % final (fuera de muestra) sin tocar nada.
+- **Costes:** 0,03 ATR por operación, que en NQ equivale aproximadamente a la comisión más un tick de deslizamiento.
+
+**No son datos de NQ, YM ni oro.** No hay datos de segundos de futuros accesibles desde este entorno. El order flow de cripto se parece, pero no es igual. Por eso la tabla del indicador mide en tu gráfico.
+
+### Resultados
+
+**Indicador anterior** (valores por defecto: STACK + ABSORCIÓN + AGRESIÓN):
+
+| | Señales | Gana 1R | Media por operación |
+|---|---:|---:|---:|
+| BTC dentro / fuera de muestra | 3.216 / 2.200 | 47,6 % / 47,0 % | −0,10 R / −0,11 R |
+| ETH dentro / fuera de muestra | 3.000 / 2.048 | 49,1 % / 48,6 % | −0,07 R / −0,08 R |
+
+No tenía ventaja. STACK generaba alrededor del 90 % de las señales y acertaba como una moneda al aire. AGRESIÓN ganaba solo el 29-36 % a 1R dentro de muestra.
+
+**Indicador nuevo** (AGOTAMIENTO con los valores por defecto):
+
+| | Señales | Gana 1R | Gana 2R | Media a 2R con costes |
+|---|---:|---:|---:|---:|
+| BTC dentro de muestra | 407 | 57,0 % | 45,5 % | **+0,25 R** |
+| BTC fuera de muestra | 248 | 53,2 % | 44,0 % | **+0,20 R** |
+| ETH dentro de muestra | 406 | 57,9 % | 42,6 % | **+0,17 R** |
+| ETH fuera de muestra | 266 | 57,5 % | 43,6 % | **+0,19 R** |
+
+- Positivo **los 4 meses** en los dos símbolos (BTC: +0,12 / +0,35 / +0,29 / +0,16 R; ETH: +0,13 / +0,23 / +0,08 / +0,28 R).
+- **Peor racha:** 11-12 pérdidas seguidas. **Peor caída:** 15 R (BTC) y 25 R (ETH). Arriesga poco por operación.
+- El objetivo de 1R acierta más, pero con costes queda casi a cero. **La ventaja está en el TP2 (2R).**
+- A 2R basta con acertar más del 33 % para ganar.
+
+### Qué se probó y se descartó
+
+| Idea | Resultado | Decisión |
+|---|---|---|
+| Método de compra/venta: dirección de la vela, posición del cierre, regla del tick o mezcla | Dirección de la vela es la que más se parece al delta real (correlación 0,71-0,73 en 15 s; posición del cierre 0,30-0,48) | Se mantiene la dirección de la vela |
+| Velas intrabar de 5 s, 15 s, 30 s o 60 s | 5 s se parece más al footprint real (0,76-0,79), pero **las señales no mejoran**: AGOTAMIENTO da lo mismo con 1 min, 15 s, 5 s o el footprint real | Se mantiene 15 s (más ligero) |
+| STACK a mercado, con racha ≥ 4, a favor de la EMA o en el retesteo de la zona | Pierde en todas (−0,04 a −0,28 R) | Desactivada |
+| ABSORCIÓN: 7.680 combinaciones de filtros y entradas (confirmación, límite al 50 %, EMA, VWAP) | De las 50 mejores dentro de muestra, **0** positivas fuera de muestra en los dos símbolos | Desactivada: era sobreoptimización |
+| AGRESIÓN a favor del clímax | Pierde en todas | Sustituida por AGOTAMIENTO (la operación contraria) |
+| AGOTAMIENTO con volumen de 1,5× a 3× y delta del 15 % al 30 % | Positivo en todas las combinaciones | Se mantienen 2× y 20 %: no depende del ajuste fino |
+| Exigir barrido del máximo/mínimo de 10 velas | Mejora ETH (+0,12 → +0,17 R dentro de muestra) y empeora algo BTC (+0,35 → +0,26 R) | Añadido: mejora el peor de los dos |
+| Riesgo máximo de 0,6 ATR | Las señales con stop > 0,6 ATR perdían en los dos símbolos y en los dos tramos | Añadido |
+| Filtro de tendencia EMA 50 para AGOTAMIENTO (a favor o en contra) | Sin mejora estable | No se usa |
+| Más volumen o más delta = mejor señal | No: no hay relación estable | La "fuerza" 0-100 se ha quitado |
+
+### Errores corregidos
+
+- **La tabla de resultados habría engañado** si mirase solo la vela del gráfico. Con stops ajustados, una vela de 5 min toca a menudo stop y objetivo a la vez, y contarlo como pérdida daba un 36 % de acierto cuando el real era del 56 %. Ahora resuelve el orden con las velas de 15 s. En la comprobación da 55,1 % frente al 55,6 % real a 1R, y 44,9 % frente a 44,9 % a 2R.
+- **La "fuerza" 0-100 no medía nada:** sus pesos eran inventados y no predecían el resultado. Se ha quitado.
+- **AGRESIÓN iba en el sentido equivocado:** seguía al clímax y perdía. Ahora es AGOTAMIENTO, la operación contraria.
+- **Stops demasiado lejanos:** ahora se descartan las señales con stop a más de 0,6 ATR.
 
 ### Cómo se construye el footprint
 
-Alertsify acepta Pine Script pero no tiene la función `request.footprint()` de TradingView (da el error *Unknown type 'footprint'*). Por eso el indicador construye el footprint él mismo con `request.security_lower_tf()`, la misma función que usa el perfil de liquidez de CH Zone Signals y que en TradingView no exige plan de pago:
+Alertsify acepta Pine Script, pero no tiene la función `request.footprint()` de TradingView (da el error *Unknown type 'footprint'*). Por eso el indicador construye el footprint con `request.security_lower_tf()`:
 
 1. Pide las **velas pequeñas** de dentro de cada vela: 15 s en gráficos de 5 min (5 s en 1 min, 30 s en 15 min, 1 min en 1 h).
-2. Cada vela pequeña cuenta como **compra agresiva** si cierra por encima de su apertura y como **venta agresiva** si cierra por debajo. Si es un doji, decide el cierre anterior y, si tampoco, mitad y mitad.
-3. Su volumen se **reparte entre las filas de precio** que cubre, en proporción.
-4. Con las filas se calculan el delta, el POC y los **imbalances en diagonal** (compras de una fila frente a ventas de la de debajo, con un 300 % por defecto). Las filas con menos del 25 % del volumen medio no cuentan como imbalance.
-5. Si una vela no tiene datos de segundos (por ejemplo, muy antigua), se usa 1 minuto. El panel indica qué datos se están usando.
+2. Cada vela pequeña cuenta como **compra agresiva** si cierra por encima de su apertura y como **venta agresiva** si cierra por debajo. Si es un doji, decide el cierre anterior; si tampoco, va mitad y mitad.
+3. Su volumen se **reparte entre las filas de precio** que cubre.
+4. Con las filas se calculan el delta, el POC y los imbalances en diagonal.
+5. Si una vela no tiene datos de segundos, se usa 1 minuto. El panel lo indica.
 
-Es una aproximación: no es el bid/ask tick a tick de un software de order flow dedicado. Cuanto más pequeñas son las velas intrabar, más se parece.
-
-### Las tres señales
-
-| Señal | Qué pasa en el footprint | BUY | SELL | Dónde va la burbuja |
-|---|---|---|---|---|
-| **ABSORCIÓN** (giro) | Agresores en un extremo de la vela absorbidos por órdenes pasivas | Ventas agresivas abajo (Δ de la región baja ≤ −10 % del volumen), cierre ≥ 60 % del rango, volumen ≥ 1,5× la media y barre el mínimo de las 10 velas previas | Lo contrario arriba | En la fila con más ventas agresivas (BUY) o más compras agresivas (SELL) del extremo |
-| **STACK IMB** (iniciativa) | 3 o más filas seguidas con imbalance del mismo lado (300 %) | Racha compradora, delta > 0, cierre en la mitad alta, volumen ≥ la media | Racha vendedora, delta < 0, cierre en la mitad baja | En el centro de la racha. La zona queda dibujada como soporte/resistencia |
-| **AGRESIÓN** (participante grande) | Volumen muy alto con delta dominante | Volumen ≥ 2× la media, delta ≥ +20 %, cierre en el 30 % superior | Volumen ≥ 2×, delta ≤ −20 %, cierre en el 30 % inferior | En el POC de la vela |
-
-Si en una vela coinciden varias del mismo lado, se suman (por ejemplo `ABSORCIÓN + STACK IMB`) y la fuerza sube. Si coinciden de lados contrarios, no hay dirección clara y no se marca nada.
-
-**Fuerza (0-100)** = volumen relativo (30) + intensidad del order flow (30) + posición del cierre (15) + contexto (15: barrido del extremo en absorción, a favor de la EMA en las otras dos) + confluencia de señales (10). Por defecto solo se muestran las de fuerza ≥ 40.
-
-### Entrada, stop y objetivos
-
-| | Regla |
-|---|---|
-| **Entrada** | Cierre de la vela de la señal. En STACK también se indica la zona para una orden límite |
-| **Stop (ABSORCIÓN)** | Más allá del extremo de la vela (mínimo en BUY, máximo en SELL) + 0,10 ATR |
-| **Stop (STACK)** | Más allá del borde lejano de la zona de imbalances + 0,10 ATR |
-| **Stop (AGRESIÓN)** | Mitad de la vela + 0,10 ATR: si el precio pierde la mitad de la vela, la iniciativa ha fallado |
-| **Riesgo mínimo** | 0,30 ATR, para que el stop no quede pegado a la entrada |
-| **Objetivos** | TP1 = 1 R y TP2 = 2 R. Se dibujan solo para la última señal |
-| **Invalidación de una zona STACK** | Una vela cierra al otro lado de la zona, o pasan 100 velas |
+Comparado con el footprint real (volumen agresor real de cada segundo), el delta de cada vela coincide en signo el 72-77 % de las veces con velas de 15 s.
 
 ### Qué ves en el gráfico
 
-- **Burbuja** en el precio exacto de la señal.
-- **Etiqueta** encima o debajo de la vela: `▲ BUY · ABSORCIÓN`, `@ precio · Fuerza 78 ★`. La ★ marca fuerza ≥ 75.
-- **Zonas STACK:** cajas que se extienden hasta que el precio las rompe. Rotas quedan punteadas y apagadas.
+- **Burbuja** en el precio exacto de la señal y **etiqueta** encima o debajo: `▼ SELL · AGOTAMIENTO`, `@ precio · Vol 3.1×`.
 - **Niveles de la última señal:** entrada, SL (naranja discontinuo), TP1 y TP2.
-- **Panel:** estado del footprint (filas por vela, ticks por fila y datos intrabar usados), delta y volumen de la vela actual, CVD del día, imbalances y última señal con sus niveles.
+- **Panel:** estado del footprint (filas, ticks por fila y datos intrabar usados), delta y volumen de la vela, CVD del día, imbalances y última señal.
+- **Resultados en este gráfico:** para cada tipo de señal, número de señales, % que llegan a 1R y a 2R antes del stop, y media en R a 2R. En gris cuando hay menos de 30 señales. No incluye comisiones.
 
 ### Configuración recomendada
 
 | Input | Valor inicial | Para qué sirve |
 |---|---:|---|
-| Tamaño de fila | Automático | NQ 1 pt, ES 0,25, YM 2 pt, oro 0,5 $ por fila en 2-5 min. Ajusta los ticks si el panel pide subir o bajar (lo ideal son 10-40 filas por vela) |
-| Datos intrabar | Automáticos | 15 s en 5 min. Si el panel dice "sin segundos", la vela usa 1 min y el footprint es más grueso |
-| Imbalance mínimo | 300 % | Como en un footprint clásico. Súbelo a 400 % para menos imbalances y más fuertes |
-| Modo | Al cierre de vela | No repinta. "Tiempo real" avisa antes, pero la señal puede desaparecer si deja de cumplirse antes del cierre |
-| Fuerza mínima | 40 | Súbela a 60-65 si salen demasiadas señales |
-| Velas entre señales | 3 | Evita repetir la misma señal en velas seguidas |
-| Filtro EMA | Desactivado | Actívalo (EMA 50) para operar STACK y AGRESIÓN solo a favor de la tendencia |
-| Solo en sesión | Desactivado | NQ/YM: 09:30-16:00 Nueva York. Oro: 03:00-12:00 Nueva York (Londres + apertura de NY) |
-| Timeframe | 1-5 min | El footprint gana valor en intradía. En 15 min o más, las señales son menos y más lentas |
+| AGOTAMIENTO | Activada | La señal probada |
+| Vol ≥ × / \|Δ\| ≥ % / Cierre ≥ % | 2 / 20 / 70 | Funcionó igual con valores cercanos: no hace falta afinarlos |
+| Barre el máx./mín. de | 10 velas | El clímax tiene que marcar un nuevo extremo |
+| Margen / riesgo mín. / riesgo máx. | 0,05 / 0,2 / 0,6 ATR | Stop más allá del extremo. Se descartan los stops demasiado lejanos |
+| TP1 / TP2 | 1R / 2R | Gestiona hacia el TP2: es donde estuvo la ventaja |
+| Modo | Al cierre de vela | Así se probó. "Tiempo real" no está probado |
+| ABSORCIÓN / STACK | Desactivadas | Solo para medirlas en tu gráfico |
+| Datos intrabar | Automáticos (15 s en 5 min) | Si el panel dice "sin segundos", la tabla de resultados es algo más pesimista |
+| Timeframe | 5 min | Es el que se probó |
 
 ### Alertas
 
 1. Crea una alerta (en Alertsify o TradingView) y elige *CH Footprint Signals by Sanchez*.
-2. En condición elige **"Cualquier llamada a la función alert()"**. Así recibes el mensaje completo: lado, tipo, precio de la burbuja, entrada, SL, TP1, TP2, delta y volumen.
-3. Para un bot o un webhook, pon *Formato del mensaje = JSON (webhook)* en el indicador y pega la URL en la pestaña **Notificaciones → Webhook URL**. Ejemplo de mensaje:
+2. En condición elige **"Cualquier llamada a la función alert()"**. Recibes el lado, el tipo, el precio de la burbuja, la entrada, el SL, el TP1 y el TP2.
+3. Para un bot, pon *Formato del mensaje = JSON (webhook)*:
    ```json
-   {"ticker":"CME_MINI:NQ1!","tf":"5","side":"buy","type":"absorcion + stack","score":78,"price":21350.25,"entry":21356,"sl":21340.75,"tp1":21371.25,"tp2":21386.5,"delta":-1234,"vol_rel":2.1}
+   {"ticker":"CME_MINI:NQ1!","tf":"5","side":"sell","type":"agotamiento","price":27463.5,"entry":27461.25,"sl":27467.5,"tp1":27455,"tp2":27448.75,"delta":1834,"vol_rel":2.8,"risk_atr":0.31}
    ```
-4. También hay alertas fijas: *Footprint · BUY*, *Footprint · SELL*, *cualquier señal* y *Retesteo zona STACK BUY/SELL* (el precio sale de la zona y vuelve a tocarla).
+4. También hay alertas fijas: *Footprint · BUY*, *Footprint · SELL* y *cualquier señal*.
 
-### Cómo validarlo sin engañarse
+### Cómo validarlo en NQ sin engañarse
 
-- Usa **Repetición de barras** en NQ/YM/GC de 1-5 min y anota cada señal: ¿tocó TP1 (1 R) antes que el SL?
-- Separa los datos: elige los ajustes con los primeros 2/3 de los días y compruébalos en el último 1/3 sin tocarlos.
-- Mide por separado cada tipo (ABSORCIÓN, STACK, AGRESIÓN) y cada lado. Con menos de 30 señales por tipo no hay conclusión.
-- Cambia un poco los umbrales (por ejemplo 300 → 350 %, 1,5× → 1,7×). Si el resultado se hunde, no es robusto.
-- Incluye comisiones y deslizamiento. En 1 min pueden comerse buena parte del objetivo de 1 R.
+- Carga el indicador en NQ de 5 min con el máximo historial que permita Alertsify y mira la tabla **Resultados en este gráfico**.
+- Necesitas **al menos 30 señales** (mejor 100) antes de sacar conclusiones.
+- Si en NQ el % a 2R queda por debajo del 33 %, la señal no funciona en ese mercado: no la operes.
+- Prueba antes en el **modo Replay** o en demo. Calcula el tamaño de la posición con el riesgo en puntos que da cada señal.
 
 ### Limitaciones
 
-- **No se ha medido con datos reales.** No ha sido posible descargar velas de segundos de NQ, YM u oro desde este entorno para probar los umbrales fuera de muestra, como sí se hizo con CH Zone Signals. Los valores por defecto son puntos de partida de order flow clásico, no optimizados.
-- El footprint es **reconstruido**: clasifica cada vela de segundos entera como compra o venta. No es el libro de órdenes ni el bid/ask tick a tick. Con datos de 1 minuto es bastante más grueso y salen menos imbalances.
-- Cuantas más velas pequeñas pide, más pesado es el cálculo. Si la plataforma va lenta o da error de límite, elige *Datos intrabar = Elegidos* con 30 s o 1 min.
-- En XAUUSD (CFD) el volumen es de ticks del bróker, no volumen real. Para oro, mejor GC/MGC.
-- Antes de noticias fuertes (CPI, NFP, FOMC) el volumen y el delta se disparan y las señales de AGRESIÓN pueden ser solo ruido de la noticia.
-- En modo "Tiempo real" la burbuja puede aparecer y desaparecer dentro de la vela. La alerta, en cambio, ya se habrá enviado.
+- **Probado en cripto, no en NQ.** Es la limitación principal: el resultado en NQ puede ser distinto.
+- **Rachas:** en las pruebas hubo hasta 12 pérdidas seguidas. Con un riesgo fijo pequeño por operación, eso se aguanta; con uno grande, no.
+- **Stops ajustados** (mediana de 0,2-0,3 ATR: unos 5-8 puntos si el ATR de 5 min de NQ ronda 20-30). El deslizamiento en noticias puede ser mayor que el supuesto.
+- El footprint es **reconstruido** con velas de segundos. No es el libro de órdenes.
+- En XAUUSD (CFD) el volumen es de ticks del bróker. Para oro, mejor GC/MGC.
+- **No se ha podido compilar dentro de Alertsify ni de TradingView** desde este entorno. Si el editor muestra un error, pégalo y se corrige.
 
 ### Comprobaciones hechas
 
-- Revisión estructural del código: indentación, paréntesis, comillas y que todas las variables se declaren antes de usarse.
-- Solo usa funciones que ya funcionan en los otros indicadores de este repositorio (`request.security_lower_tf`, arrays con `array.*`, `alert`, tablas), sin sintaxis de métodos, para que el motor de Alertsify las acepte.
-- La lógica se replicó en Python y se probó con velas construidas a mano:
-  - Detección: 5 velas de footprint (absorción compradora y vendedora, stack comprador, agresión vendedora y vela normal). Las cinco dan el resultado esperado.
-  - Construcción desde velas de 15 s: la absorción cae en la fila donde se concentraron las ventas, el stack marca la zona correcta, una vela normal no da señal y la rejilla respeta el límite de 150 filas.
-- **No se ha podido compilar dentro de Alertsify ni de TradingView** desde este entorno. Si el editor muestra un error, pégalo y se corrige.
+- Revisión estructural del código: indentación, paréntesis, comillas, variables declaradas antes de usarse y sin sintaxis de métodos. Solo usa funciones que ya usan los otros indicadores del repositorio.
+- La lógica de las señales y de la tabla de resultados se replicó en Python y se midió con los datos reales descritos arriba.
 
 ---
 
