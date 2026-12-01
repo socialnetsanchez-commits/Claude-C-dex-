@@ -4,6 +4,7 @@
 |---|---|
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
+| [`CH_Footprint_Signals.pine`](CH_Footprint_Signals.pine) | **CH Footprint Signals by Sanchez.** Lee el footprint de cada vela y marca con una burbuja el precio exacto de la absorción, los imbalances apilados o la agresión, con el color de la orden (verde compra, rojo venta), entrada, stop y objetivos. Requiere TradingView Premium o Ultimate. |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
@@ -133,6 +134,97 @@ Los tres mercados de prueba estuvieron sobre todo en tendencia alcista, lo que f
 ### Alertas
 
 Nuevo OB alcista/bajista · Nuevo OB A+ · Precio vuelve a un OB alcista/bajista · Precio vuelve a un OB A+ · Precio vuelve a una zona BUY/SELL.
+
+---
+
+## CH Footprint Signals by Sanchez
+
+Lee el **footprint de TradingView** de cada vela con `request.footprint()`: compras y ventas agresivas por fila de precio, delta, POC e imbalances. Cuando el order flow muestra un movimiento relevante, dibuja una **burbuja en el precio exacto** donde ocurre:
+
+- **Verde = COMPRA (BUY).** **Rojo = VENTA (SELL).**
+- **Tamaño de la burbuja = fuerza** de la señal (0-100).
+- **Al pasar el ratón** por la burbuja ves todo: tipo, precio, entrada, stop, TP1/TP2, delta, volumen y por qué salió.
+
+> **Requisito:** plan **Premium o Ultimate**. TradingView solo da datos de footprint a esos planes. Sin ellos, el panel muestra "sin datos". Cuantos más datos intradía tenga el símbolo, más historial verás.
+
+### Las tres señales
+
+| Señal | Qué pasa en el footprint | BUY | SELL | Dónde va la burbuja |
+|---|---|---|---|---|
+| **ABSORCIÓN** (giro) | Agresores en un extremo de la vela absorbidos por órdenes pasivas | Ventas agresivas abajo (Δ de la región baja ≤ −10 % del volumen), cierre ≥ 60 % del rango, volumen ≥ 1,5× la media y barre el mínimo de las 10 velas previas | Lo contrario arriba | En la fila con más ventas agresivas (BUY) o más compras agresivas (SELL) del extremo |
+| **STACK IMB** (iniciativa) | 3 o más filas seguidas con imbalance del mismo lado (300 %) | Racha compradora, delta > 0, cierre en la mitad alta, volumen ≥ la media | Racha vendedora, delta < 0, cierre en la mitad baja | En el centro de la racha. La zona queda dibujada como soporte/resistencia |
+| **AGRESIÓN** (participante grande) | Volumen muy alto con delta dominante | Volumen ≥ 2× la media, delta ≥ +20 %, cierre en el 30 % superior | Volumen ≥ 2×, delta ≤ −20 %, cierre en el 30 % inferior | En el POC de la vela |
+
+Si en una vela coinciden varias del mismo lado, se suman (por ejemplo `ABSORCIÓN + STACK IMB`) y la fuerza sube. Si coinciden de lados contrarios, no hay dirección clara y no se marca nada.
+
+**Fuerza (0-100)** = volumen relativo (30) + intensidad del order flow (30) + posición del cierre (15) + contexto (15: barrido del extremo en absorción, a favor de la EMA en las otras dos) + confluencia de señales (10). Por defecto solo se muestran las de fuerza ≥ 40.
+
+### Entrada, stop y objetivos
+
+| | Regla |
+|---|---|
+| **Entrada** | Cierre de la vela de la señal. En STACK también se indica la zona para una orden límite |
+| **Stop (ABSORCIÓN)** | Más allá del extremo de la vela (mínimo en BUY, máximo en SELL) + 0,10 ATR |
+| **Stop (STACK)** | Más allá del borde lejano de la zona de imbalances + 0,10 ATR |
+| **Stop (AGRESIÓN)** | Mitad de la vela + 0,10 ATR: si el precio pierde la mitad de la vela, la iniciativa ha fallado |
+| **Riesgo mínimo** | 0,30 ATR, para que el stop no quede pegado a la entrada |
+| **Objetivos** | TP1 = 1 R y TP2 = 2 R. Se dibujan solo para la última señal |
+| **Invalidación de una zona STACK** | Una vela cierra al otro lado de la zona, o pasan 100 velas |
+
+### Qué ves en el gráfico
+
+- **Burbuja** en el precio exacto de la señal.
+- **Etiqueta** encima o debajo de la vela: `▲ BUY · ABSORCIÓN`, `@ precio · Fuerza 78 ★`. La ★ marca fuerza ≥ 75.
+- **Zonas STACK:** cajas que se extienden hasta que el precio las rompe. Rotas quedan punteadas y apagadas.
+- **Niveles de la última señal:** entrada, SL (naranja discontinuo), TP1 y TP2.
+- **Panel:** estado del footprint (filas por vela y ticks por fila), delta y volumen de la vela actual, CVD del día, imbalances y última señal con sus niveles.
+
+### Configuración recomendada
+
+| Input | Valor inicial | Para qué sirve |
+|---|---:|---|
+| Tamaño de fila | Automático | NQ 1 pt, ES 0,25, YM 2 pt, oro 0,5 $ por fila en 2-5 min. Ajusta los ticks si el panel pide subir o bajar (lo ideal son 10-40 filas por vela) |
+| Imbalance mínimo | 300 % | Igual que el footprint de TradingView. Súbelo a 400 % para menos imbalances y más fuertes |
+| Modo | Al cierre de vela | No repinta. "Tiempo real" avisa antes, pero la señal puede desaparecer si deja de cumplirse antes del cierre |
+| Fuerza mínima | 40 | Súbela a 60-65 si salen demasiadas señales |
+| Velas entre señales | 3 | Evita repetir la misma señal en velas seguidas |
+| Filtro EMA | Desactivado | Actívalo (EMA 50) para operar STACK y AGRESIÓN solo a favor de la tendencia |
+| Solo en sesión | Desactivado | NQ/YM: 09:30-16:00 Nueva York. Oro: 03:00-12:00 Nueva York (Londres + apertura de NY) |
+| Timeframe | 1-5 min | El footprint gana valor en intradía. En 15 min o más, las señales son menos y más lentas |
+
+### Alertas
+
+1. Pulsa **Crear alerta** y elige *CH Footprint Signals by Sanchez*.
+2. En condición elige **"Cualquier llamada a la función alert()"**. Así recibes el mensaje completo: lado, tipo, precio de la burbuja, entrada, SL, TP1, TP2, delta y volumen.
+3. Para un bot o un webhook, pon *Formato del mensaje = JSON (webhook)* en el indicador y pega la URL en la pestaña **Notificaciones → Webhook URL**. Ejemplo de mensaje:
+   ```json
+   {"ticker":"CME_MINI:NQ1!","tf":"5","side":"buy","type":"absorcion + stack","score":78,"price":21350.25,"entry":21356,"sl":21340.75,"tp1":21371.25,"tp2":21386.5,"delta":-1234,"vol_rel":2.1}
+   ```
+4. También hay alertas fijas: *Footprint · BUY*, *Footprint · SELL*, *cualquier señal* y *Retesteo zona STACK BUY/SELL* (el precio sale de la zona y vuelve a tocarla).
+
+### Cómo validarlo sin engañarse
+
+- Usa **Repetición de barras** en NQ/YM/GC de 1-5 min y anota cada señal: ¿tocó TP1 (1 R) antes que el SL?
+- Separa los datos: elige los ajustes con los primeros 2/3 de los días y compruébalos en el último 1/3 sin tocarlos.
+- Mide por separado cada tipo (ABSORCIÓN, STACK, AGRESIÓN) y cada lado. Con menos de 30 señales por tipo no hay conclusión.
+- Cambia un poco los umbrales (por ejemplo 300 → 350 %, 1,5× → 1,7×). Si el resultado se hunde, no es robusto.
+- Incluye comisiones y deslizamiento. En 1 min pueden comerse buena parte del objetivo de 1 R.
+
+### Limitaciones
+
+- **No se ha medido con datos reales.** Los datos de footprint solo existen dentro de TradingView (Premium/Ultimate), así que no se han podido descargar para probar los umbrales fuera de muestra, como sí se hizo con CH Zone Signals. Los valores por defecto son puntos de partida de order flow clásico, no optimizados.
+- TradingView construye el footprint clasificando el volumen de temporalidades inferiores como compra o venta según el movimiento del precio. No es el libro de órdenes ni el bid/ask tick a tick de un software de order flow dedicado.
+- En XAUUSD (CFD) el volumen es de ticks del bróker, no volumen real. Para oro, mejor GC/MGC.
+- Antes de noticias fuertes (CPI, NFP, FOMC) el volumen y el delta se disparan y las señales de AGRESIÓN pueden ser solo ruido de la noticia.
+- Solo se permite una petición de footprint por script. Por eso el indicador lee el footprint de la temporalidad del gráfico y no de otras.
+- En modo "Tiempo real" la burbuja puede aparecer y desaparecer dentro de la vela. La alerta, en cambio, ya se habrá enviado.
+
+### Comprobaciones hechas
+
+- Revisión estructural del código: indentación, paréntesis, comillas y que todas las variables se declaren antes de usarse.
+- La lógica de detección se replicó en Python y se probó con 5 velas de footprint construidas a mano: absorción compradora, absorción vendedora, stack comprador, agresión vendedora y vela normal. Las cinco dan el resultado esperado. La burbuja cae en la fila exacta de la absorción y la zona del stack en las filas correctas.
+- La API (`request.footprint`, `footprint.*`, `volume_row.*`) se tomó del manual oficial de Pine Script v6.
+- **No se ha podido compilar dentro de TradingView** desde este entorno. Si el editor muestra un error, pégalo y se corrige.
 
 ---
 
