@@ -5,6 +5,8 @@
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
 | [`CH_Footprint_Signals.pine`](CH_Footprint_Signals.pine) | **CH Footprint Signals by Sanchez.** Construye el footprint de cada vela con velas de segundos y marca con una burbuja los clímax de volumen agresivo que se agotan (señal AGOTAMIENTO, probada con datos reales de order flow), con el color de la orden (verde compra, rojo venta), entrada, stop, objetivos y una tabla que mide el acierto en tu gráfico. Pensado para Alertsify; también vale para TradingView con cualquier plan. |
+| [`CH_Absorption.pine`](CH_Absorption.pine) | **CH Absorption by Sanchez.** Absorción en 3 pasos (nivel → esfuerzo sin resultado → recompensa) con burbujas de order flow con el número de contratos, banda del nivel, panel de los pasos, caja de entrada/stop/objetivo 1:3 y tabla de resultados. Para 1 min. |
+| [`CH_CVD.pine`](CH_CVD.pine) | Panel inferior con el CVD (delta acumulado) para acompañar a CH Absorption. |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
@@ -283,6 +285,115 @@ Comparado con el footprint real (volumen agresor real de cada segundo), el delta
 
 - Revisión estructural del código: indentación, paréntesis, comillas, variables declaradas antes de usarse y sin sintaxis de métodos. Solo usa funciones que ya usan los otros indicadores del repositorio.
 - La lógica de las señales y de la tabla de resultados se replicó en Python y se midió con los datos reales descritos arriba.
+
+---
+
+## CH Absorption by Sanchez
+
+Indicador de **absorción en 3 pasos** con burbujas de order flow, al estilo del vídeo de referencia:
+
+| Paso | Qué pide | Qué ves |
+|---|---|---|
+| **① Nivel** | El nivel tiene que existir **antes**: soporte/resistencia (mínimo/máximo de 10 velas a cada lado), máximo/mínimo del día anterior o un nivel manual. **Sin nivel, no hay señal.** | Banda violeta con su nombre (`SOPORTE`, `MÍN. DÍA ANT.`…) |
+| **② Esfuerzo sin resultado** | El precio llega al nivel y los agresores empujan (CVD en contra), pero **el precio no atraviesa el nivel** | Burbujas violeta en el nivel, etiqueta amarilla `ESFUERZO 920 vendidos · RESULTADO 0 ticks · CVD ↓` y la banda se ilumina (`NIVEL CLAVE · ABSORCIÓN`) |
+| **③ Recompensa** | En las 5 velas siguientes, una vela a favor (cierre arriba y delta positivo) con la burbuja compradora dentro del cuerpo | Etiqueta `▲ COMPRA · R:R 1:3`, caja cian del objetivo, caja violeta del stop y líneas de entrada |
+
+- **Stop:** justo por debajo de lo más bajo de la absorción (+0,05 ATR).
+- **Objetivo:** 3R (R:R 1:3).
+- **Si el precio vuelve a atravesar la absorción, la idea era incorrecta.** El indicador marca `✗ STOP`, o `+3R ✓` si llega al objetivo.
+- **SELL:** lo mismo al revés en resistencias.
+
+Una **burbuja grande en el mínimo no es absorción todavía**: el indicador nunca entra solo por una burbuja.
+
+### Qué se ve en el gráfico
+
+- **Burbujas:** la fila con más ventas agresivas (violeta) o compras agresivas (cian) de cada vela, con el **número de contratos dentro**. Solo aparecen cuando superan 1,5× la media de las últimas 50 velas. El tamaño crece con el volumen.
+- **Velas** violeta (bajistas) y cian (alcistas). Se puede desactivar.
+- **Panel de los 3 pasos:** en qué paso está el nivel más avanzado, el esfuerzo, el resultado en ticks y el CVD del episodio.
+- **Resultados en este gráfico:** cuántas señales llegan a 1R y a 3R antes del stop, y la media en R.
+- **CH CVD** (archivo aparte, [`CH_CVD.pine`](CH_CVD.pine)): el panel inferior con el CVD, como en el vídeo.
+
+### Valores por defecto
+
+| Paso | Valor | Para qué |
+|---|---|---|
+| ① Nivel | Mín./máx. de 10 velas a cada lado, día anterior, hasta 3 manuales; ancho ±0,25 ATR | El nivel existe antes de que llegue el precio |
+| ② Velas en el nivel | De 2 a 6 | Un episodio, no una vela suelta |
+| ② Esfuerzo mínimo | 0,2× el volumen medio de una vela | Que haya agresión real dentro del nivel |
+| ② Resultado máximo | **0**: el precio no cotiza al otro lado del nivel | Es la condición que marca la diferencia en las pruebas |
+| ② CVD | En contra (los agresores empujan) | Agresores atrapados |
+| ③ Recompensa | En las 5 velas siguientes: vela a favor con delta a favor y la burbuja dentro del cuerpo | "Aceptado" |
+| Stop | Lo más bajo (alto) de la absorción ± 0,05 ATR | "El stop va debajo de la absorción" |
+| Objetivo | 3R | R:R 1:3 |
+| Timeframe | **1 min** | Es donde se probó y donde mostró algo de ventaja |
+
+### Cómo se probó
+
+- **Datos:** BTC/USDT y ETH/USDT de Binance, julio-octubre de 2026, **velas de 1 segundo con el volumen agresor real** (los mismos 21 millones de velas que CH Footprint Signals). El footprint se reconstruye con velas de 5 s, igual que hace el indicador en 1 min.
+- **Medición:** cada operación se resolvió segundo a segundo. Stop y objetivo en el mismo segundo cuenta como pérdida. Plazo: 120 velas.
+- **Separación:** se eligió con el 60 % inicial y se comprobó con el 40 % final.
+- **Costes:** 0,08 ATR por operación. En 1 min el ATR es pequeño, así que la comisión y un tick de deslizamiento pesan más que en 5 min.
+
+### Resultados (1 min)
+
+**El método tal como lo cuenta el vídeo** (resultado de hasta 0,4 ATR, esfuerzo ≥ 0,4×, cierre por encima de la absorción y burbuja en el cuerpo) **perdía fuera de muestra**:
+
+| | Señales fuera de muestra | Llegan a 3R | Media a 3R |
+|---|---:|---:|---:|
+| BTC | 34 | 21 % | −0,23 R |
+| ETH | 56 | 16 % | −0,41 R |
+
+**Lo que sí mostró algo de ventaja** es la versión estricta: el precio **no cotiza al otro lado del nivel** mientras el CVD va en contra. Es la idea del vídeo ("venden mucho y el precio no baja") llevada al extremo. Con los valores por defecto:
+
+| | Señales | Llegan a 1R | Llegan a 3R | Media a 3R (con costes) |
+|---|---:|---:|---:|---:|
+| BTC dentro de muestra | 103 | 64 % | 41 % | +0,52 R |
+| BTC fuera de muestra | 75 | 59 % | 28 % | **+0,02 R** |
+| ETH dentro de muestra | 80 | 55 % | 39 % | +0,45 R |
+| ETH fuera de muestra | 85 | 61 % | 34 % | **+0,28 R** |
+
+- Positivo **los 4 meses** juntando los dos símbolos: +0,24 / +0,82 / +0,20 / +0,16 R.
+- Peor caída: 27 R (343 señales en 4 meses, sumando los dos símbolos).
+- A 3R basta con acertar más del 25 % para ganar.
+
+**Hay que leerlo con prudencia:**
+
+- **Fuera de muestra, BTC queda prácticamente a cero.** La ventaja depende del mercado y del periodo.
+- La condición "resultado 0" se descubrió mirando los datos, también la parte fuera de muestra. Después se comprobó con 216 variantes (ancho del nivel, fuerza del nivel, velas mínimas, filtros de la recompensa): 102 fueron positivas en los cuatro tramos. De media dieron +0,35 / +0,22 R en BTC (dentro / fuera) y +0,20 / **+0,01** R en ETH. **Es una ventaja pequeña y frágil.**
+- Entrar en el nivel **sin exigir absorción** (solo con una vela a favor tras tocarlo) ya daba +0,05 a +0,17 R. La absorción estricta añade algo encima, pero buena parte del resultado viene del nivel, del stop ajustado y del objetivo 3R.
+
+### Qué se probó y se descartó
+
+| Idea del vídeo | Resultado con datos reales | Decisión |
+|---|---|---|
+| "Una burbuja grande en el mínimo no es absorción" | Cierto: comprar al instante pierde a 1R (−0,20 a −0,28 R) | El indicador nunca entra solo por una burbuja |
+| Mucho esfuerzo = mejor señal | No: a más esfuerzo, igual o peor | Esfuerzo mínimo bajo (0,2×) |
+| Resultado pequeño (hasta 0,2-0,4 ATR atravesando el nivel) | Pierde la ventaja | Resultado 0 |
+| Cierre por encima de la absorción | Quita señales buenas (ETH empeora) | Desactivado (opcional) |
+| Burbuja compradora dentro del cuerpo | Mejora dentro de muestra; fuera, mixto | Activado, como en el vídeo |
+| Gráfico de 5 min | Media de todas las variantes en torno a cero | Úsalo en 1 min |
+
+### Alertas
+
+1. Crea una alerta y elige *CH Absorption by Sanchez* → **"Cualquier llamada a la función alert()"**.
+2. Recibes dos avisos:
+   - **Paso ②** (`⏳ Absorción en SOPORTE…`): prepárate, todavía no hay entrada.
+   - **Paso ③** (`🟢 COMPRA · absorción confirmada`): con la entrada, el stop y el objetivo.
+3. Hay formato JSON para webhook.
+
+### Cómo usarlo sin engañarse
+
+- Ponlo en **NQ de 1 min** y añade **CH CVD** debajo.
+- Mira la tabla **Resultados en este gráfico**: necesitas al menos 30 señales. Si menos del 25 % llega a 3R, en NQ no funciona y no deberías operarlo.
+- Pruébalo antes en **Replay** o en demo.
+
+### Limitaciones
+
+- **Probado en cripto, no en NQ.** En BTC, fuera de muestra, quedó a cero.
+- **Pocas señales:** unas 40 por símbolo y mes en 1 min. No es un indicador de muchas entradas.
+- Las burbujas y el esfuerzo salen del **footprint reconstruido** con velas de 5 s. Es una aproximación: no es el bid/ask tick a tick del vídeo.
+- Los niveles son automáticos (soportes, resistencias y día anterior). Si tú marcas mejores niveles, ponlos en *Niveles manuales*.
+- **No se ha podido compilar dentro de Alertsify** desde este entorno. Si da un error, mándame una captura.
 
 ---
 

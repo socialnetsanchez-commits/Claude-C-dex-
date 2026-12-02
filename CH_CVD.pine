@@ -1,0 +1,58 @@
+//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  CH CVD by Sanchez · Pine Script v6 · compatible con Alertsify
+//  Panel inferior para acompañar a CH Absorption: delta acumulado (CVD).
+//  El delta de cada vela se calcula con las velas de segundos de dentro:
+//  compra agresiva si la vela pequeña cierra arriba, venta si cierra abajo
+//  (mismo método que CH Absorption y CH Footprint Signals).
+//  Lectura del vídeo: "CVD cae y el precio aguanta" = vendedores absorbidos.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("CH CVD by Sanchez", shorttitle = "CH CVD", overlay = false, format = format.volume)
+
+const string LT_AUTO   = "Automáticos (segundos)"
+const string LT_CUSTOM = "Elegidos"
+const string ST_STEP   = "Escalones"
+const string ST_LINE   = "Línea"
+
+string ltfMode  = input.string(LT_AUTO, "Datos intrabar", options = [LT_AUTO, LT_CUSTOM], inline = "lt", tooltip = "5 s en gráficos de 1 min, 15 s hasta 5 min, 30 s hasta 15 min, 1 min hasta 1 h. Si no hay datos de segundos se usa 1 minuto.")
+string ltfIn    = input.timeframe("5S", "", inline = "lt")
+bool   dayReset = input.bool(true, "Reiniciar cada día")
+string cvdStyle = input.string(ST_STEP, "Estilo del CVD", options = [ST_STEP, ST_LINE])
+bool   deltaOn  = input.bool(false, "Mostrar también el delta de cada vela")
+color  buyCol   = input.color(#22d3ee, "Sube", inline = "c")
+color  sellCol  = input.color(#8b5cf6, "Baja", inline = "c")
+
+int    TF_SEC  = timeframe.in_seconds()
+string ltfAuto = TF_SEC <= 60 ? "5S" : TF_SEC <= 300 ? "15S" : TF_SEC <= 900 ? "30S" : TF_SEC <= 3600 ? "1" : TF_SEC <= 14400 ? "5" : "15"
+string ltfMain = ltfMode == LT_AUTO ? ltfAuto : ltfIn
+string ltfBack = TF_SEC <= 900 ? "1" : TF_SEC <= 3600 ? "5" : TF_SEC <= 14400 ? "15" : "60"
+[aO, aC, aV] = request.security_lower_tf(syminfo.tickerid, ltfMain, [open, close, volume], ignore_invalid_timeframe = true)
+[bO, bC, bV] = request.security_lower_tf(syminfo.tickerid, ltfBack, [open, close, volume], ignore_invalid_timeframe = true)
+bool useA = na(aC) ? false : array.size(aC) > 0
+bool useB = useA ? false : na(bC) ? false : array.size(bC) > 0
+array<float> iO = useA ? aO : bO
+array<float> iC = useA ? aC : bC
+array<float> iV = useA ? aV : bV
+
+float delta = na
+if useA or useB
+    float d     = 0.0
+    float prevC = na
+    for k = 0 to array.size(iC) - 1
+        float o  = array.get(iO, k)
+        float c  = array.get(iC, k)
+        float v  = nz(array.get(iV, k))
+        float vb = c > o ? v : c < o ? 0.0 : na(prevC) ? v / 2 : c > prevC ? v : c < prevC ? 0.0 : v / 2
+        d     := d + 2 * vb - v
+        prevC := c
+    delta := d
+
+var float cvd = 0.0
+if dayReset and timeframe.change("1D")
+    cvd := 0.0
+cvd := cvd + nz(delta)
+
+color cvdCol = cvd >= nz(cvd[1], cvd) ? buyCol : sellCol
+plot(cvd, "CVD", cvdCol, 2, cvdStyle == ST_STEP ? plot.style_stepline : plot.style_line)
+plot(deltaOn ? delta : na, "Δ vela", nz(delta) >= 0 ? color.new(buyCol, 55) : color.new(sellCol, 55), 1, plot.style_columns)
+hline(0, "Cero", color.new(#787b86, 60), hline.style_dotted)
