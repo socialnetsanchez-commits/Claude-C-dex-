@@ -7,6 +7,7 @@
 | [`CH_Footprint_Signals.pine`](CH_Footprint_Signals.pine) | **CH Footprint Signals by Sanchez.** Construye el footprint de cada vela con velas de segundos y marca con una burbuja los clímax de volumen agresivo que se agotan (señal AGOTAMIENTO, probada con datos reales de order flow), con el color de la orden (verde compra, rojo venta), entrada, stop, objetivos y una tabla que mide el acierto en tu gráfico. Pensado para Alertsify; también vale para TradingView con cualquier plan. |
 | [`CH_Absorption.pine`](CH_Absorption.pine) | **CH Absorption by Sanchez.** Absorción en 3 pasos (nivel → esfuerzo sin resultado → recompensa) con burbujas de order flow con el número de contratos, banda del nivel, panel de los pasos, caja de entrada/stop/objetivo 1:3 y tabla de resultados. Para 1 min. |
 | [`CH_CVD.pine`](CH_CVD.pine) | Panel inferior con el CVD (delta acumulado) para acompañar a CH Absorption. |
+| [`CH_Order_Flow.pine`](CH_Order_Flow.pine) | **CH Order Flow by Sanchez.** Footprint dentro de cada vela (vendidos × comprados por fila, calor de volumen, POC, imbalances, stacks), delta y volumen por vela, CVD, panel de order flow y la señal probada AGOTAMIENTO con su tabla de resultados. |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
@@ -285,6 +286,69 @@ Comparado con el footprint real (volumen agresor real de cada segundo), el delta
 
 - Revisión estructural del código: indentación, paréntesis, comillas, variables declaradas antes de usarse y sin sintaxis de métodos. Solo usa funciones que ya usan los otros indicadores del repositorio.
 - La lógica de las señales y de la tabla de resultados se replicó en Python y se midió con los datos reales descritos arriba.
+
+---
+
+## CH Order Flow by Sanchez
+
+**Footprint dentro de cada vela**, como en ATAS o Sierra Chart, más el resumen de order flow y la señal probada AGOTAMIENTO.
+
+| Qué ves | Cómo leerlo |
+|---|---|
+| **Números de cada fila** | `vendidos × comprados` agresivos en ese precio. También se puede mostrar el volumen o el delta de la fila |
+| **Fondo de la fila** | Mapa de calor del volumen (azul poco, naranja mucho). Opcional: verde/rojo según el delta |
+| **Borde amarillo** | POC de la vela (fila con más volumen) |
+| **Texto verde / rojo** | Imbalance comprador / vendedor en diagonal (≥ 300 %, como en ATAS) |
+| **Barra lateral verde / roja** | Stack: 3 o más imbalances seguidos |
+| **Debajo de cada vela** | `Δ +320` (delta) y `V 4.1K` (volumen). Al pasar el ratón: delta %, volumen relativo y CVD |
+| **Panel** | Volumen relativo, delta, CVD del día, POC, imbalances, stack, última señal y datos usados |
+| **▲ COMPRA / ▼ VENTA · AGOTAMIENTO** | La señal que mejor salió en las pruebas (ver CH Footprint Signals), con entrada, SL, TP1 y TP2 y su tabla de resultados |
+
+El footprint se dibuja en las **últimas 12 velas** (hasta 60). TradingView y Alertsify permiten 500 cajas por indicador, y cada fila es una caja. Acerca el zoom para leer los números.
+
+### ¿Qué tan correctos son los números?
+
+El footprint se reconstruye con **velas de 5 segundos**: cada una cuenta como compra si cierra arriba y como venta si cierra abajo, y su volumen se reparte entre las filas que cubre. Se comparó con el footprint **real** (volumen agresor de cada segundo de Binance, BTC y ETH, 3.000 velas por caso):
+
+| Dato | Con velas de 5 s | Con velas de 15 s | Fiabilidad |
+|---|---|---|---|
+| Volumen total de cada fila | correlación 0,86-0,96 | 0,76-0,91 | **Alta** |
+| POC de la vela | exacto 64-78 %, ±1 fila 78-89 % | ±1 fila 62-81 % | **Alta** |
+| Signo del delta de la vela | acierta 75-80 % | 71-77 % | Media-alta |
+| Reparto compra/venta de cada fila | correlación 0,32-0,59 | 0,36-0,47 | **Estimado** |
+
+Por eso:
+
+- El fondo por defecto es el **calor del volumen**, que es el dato fiable.
+- Los números `vendidos × comprados` de cada fila hay que leerlos como **estimación**. El panel lo recuerda.
+- Usa **5 s** (por defecto en gráficos de hasta 5 min). Si tu plataforma tiene velas de 1 s, elige `1S` en *Datos intrabar* para más precisión.
+
+No es el bid/ask tick a tick de un software de order flow dedicado.
+
+### Configuración
+
+| Input | Por defecto | Para qué |
+|---|---|---|
+| Tamaño de fila | Automático (NQ 1 pt en 5 min, 0,5 pt en 1 min) | 8-25 filas por vela se leen bien. El panel dice cuántas hay |
+| Datos intrabar | 5 s | Velas con las que se reconstruye el footprint |
+| Últimas velas | 12 | Cuántas velas llevan footprint |
+| Números en cada fila | Vendidos × Comprados | También volumen, delta o sin números |
+| Color de fondo | Volumen (calor) | O delta verde/rojo |
+| Imbalance | 300 % · fila con ≥ 25 % del volumen medio | Como en ATAS |
+| Stack | 3 filas | Imbalances seguidos |
+| AGOTAMIENTO | Activada, valores probados | Ver CH Footprint Signals |
+
+### Alertas
+
+- *Cualquier llamada a la función alert()*: la señal AGOTAMIENTO con entrada, SL, TP1 y TP2 (texto o JSON).
+- Alertas fijas: *COMPRA / VENTA (agotamiento)*, *Stack comprador* y *Stack vendedor*. Los stacks **no son señales de entrada**: en las pruebas, operarlos perdía.
+
+### Limitaciones
+
+- **Reparto compra/venta por fila estimado**, como se explica arriba.
+- Solo las últimas velas llevan footprint, por el límite de 500 cajas.
+- Usa `last_bar_index` para saber cuáles son las últimas velas. Si Alertsify no lo reconoce, mándame el error y lo cambio.
+- **No se ha podido compilar dentro de Alertsify** desde este entorno.
 
 ---
 
