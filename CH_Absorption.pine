@@ -1,0 +1,419 @@
+//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  CH Absorption by Sanchez · Pine Script v6 · compatible con Alertsify
+//  Solo dos cosas en el gráfico, sin señales:
+//
+//  1) BURBUJAS de order flow: en cada vela, el precio donde más contratos se
+//     negociaron, con el número dentro. Solo las grandes (≥ 1,5× la media) y,
+//     por defecto, solo las que caen en una resistencia o un soporte.
+//     Color: violeta = dominan las ventas agresivas, cian = las compras,
+//     gris = equilibrado (el color solo se pone cuando un lado domina ≥ 20 %).
+//
+//  2) RESISTENCIAS Y SOPORTES: máximos/mínimos de 15 min, día anterior,
+//     sesión regular anterior y overnight (NQ) y niveles manuales.
+//     ×2, ×3 = nivel formado varias veces (doble techo/suelo): más fuerte.
+//     El nivel se atenúa cuando ya lo han tocado (el primer toque es el más
+//     fiable) y desaparece cuando una vela cierra al otro lado.
+//
+//  Medido contra el footprint real (BTC/ETH, velas de 1 s con volumen agresor
+//  real; pendiente de repetir en NQ):
+//   · Burbuja en la fila de más volumen: fila correcta (±1) el 78-89 % y
+//     volumen con correlación 0,91-0,97 usando velas de 5 s.
+//   · Color cuando un lado domina ≥ 20 %: correcto el 70-76 %.
+//   · Primer toque de un máx./mín. de 15 min: reacción ≥ 1 ATR el 81-88 %
+//     (niveles al azar: 70-76 %).
+//  No es asesoramiento financiero.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("CH Absorption by Sanchez", shorttitle = "CH Burbujas", overlay = true, max_labels_count = 500, max_boxes_count = 500)
+
+// ─────────────────────────────── Constantes ────────────────────────────────
+const string G_FP = "1 · Datos"
+const string G_BB = "2 · Burbujas"
+const string G_LV = "3 · Resistencias y soportes"
+
+const string TK_AUTO   = "Automático (según instrumento)"
+const string TK_MANUAL = "Manual"
+const string LT_AUTO   = "Automáticos (5 s)"
+const string LT_CUSTOM = "Elegidos"
+const string BM_LEVEL  = "Solo en resistencias y soportes"
+const string BM_ALL    = "Todas las grandes"
+const string BM_NONE   = "Ninguna"
+const int    K_HTF     = 1
+const int    K_PIV     = 2
+const int    K_PD      = 3
+const int    K_RTH     = 4
+const int    K_ON      = 5
+const int    K_MAN     = 6
+const string RTH_SESS  = "0930-1600"
+const int    MAX_ROWS  = 150
+
+// ═══════════════════════════════ INPUTS ════════════════════════════════════
+// 1 · Datos
+string tkMode   = input.string(TK_AUTO, "Tamaño de fila", options = [TK_AUTO, TK_MANUAL], group = G_FP, inline = "tk", tooltip = "Automático: NQ/MNQ 0,5 puntos por fila en 1 min y 1 punto en 2-5 min; ES/MES 0,25; YM/MYM 2 puntos; oro 0,5 $. En otros símbolos, los ticks manuales.")
+int    tkManual = input.int(4, "Ticks", minval = 1, group = G_FP, inline = "tk")
+string ltfMode  = input.string(LT_AUTO, "Datos intrabar", options = [LT_AUTO, LT_CUSTOM], group = G_FP, inline = "lt", tooltip = "Velas pequeñas con las que se reconstruye el volumen de cada precio: 5 s hasta gráficos de 5 min (con 15 s la burbuja acierta la fila bastante menos). Si tu plataforma tiene velas de 1 s, elige 1S. Si no hay segundos para una vela, se usa 1 min.")
+string ltfIn    = input.timeframe("5S", "", group = G_FP, inline = "lt")
+
+// 2 · Burbujas
+string bubMode   = input.string(BM_LEVEL, "Mostrar", options = [BM_LEVEL, BM_ALL, BM_NONE], group = G_BB)
+float  bubK      = input.float(1.5, "Tamaño mínimo (× la media de 50 velas)", minval = 0.5, step = 0.1, group = G_BB, tooltip = "Volumen del precio más negociado de la vela comparado con la media de las 50 velas anteriores. Solo se dibujan las que lo superan.")
+int    domMin    = input.int(20, "Color solo si un lado domina ≥ %", minval = 0, maxval = 100, group = G_BB, tooltip = "Diferencia entre compras y ventas agresivas en ese precio. Con ≥ 20 % el color acertó el 70-76 % de las veces frente al real; por debajo, la burbuja sale gris (equilibrada).")
+bool   bubNum    = input.bool(true, "Número de contratos dentro", group = G_BB)
+int    bubTransp = input.int(45, "Transparencia", minval = 0, maxval = 90, group = G_BB)
+color  sellCol   = input.color(#8b5cf6, "Ventas", group = G_BB, inline = "bc")
+color  buyCol    = input.color(#22d3ee, "Compras", group = G_BB, inline = "bc")
+color  neutCol   = input.color(#9ca3af, "Equilibrado", group = G_BB, inline = "bc")
+
+// 3 · Resistencias y soportes
+bool   htfOn    = input.bool(true, "Máximos y mínimos de", group = G_LV, inline = "htf", tooltip = "Máximo (mínimo) más alto (bajo) de las velas de esta temporalidad a cada lado. En las pruebas, los de 15 min fueron los que mejor reaccionaron en el primer toque.")
+string htfTf    = input.timeframe("15", "", group = G_LV, inline = "htf")
+int    htfN     = input.int(3, "velas a cada lado", minval = 1, maxval = 20, group = G_LV, inline = "htf")
+bool   pivOn    = input.bool(false, "Máximos y mínimos del propio gráfico", group = G_LV, inline = "piv", tooltip = "Más niveles pero menos fiables: con 10 velas reaccionaron solo 4-5 puntos más que el azar; con 20, 6-9.")
+int    pivN     = input.int(20, "velas a cada lado", minval = 2, maxval = 100, group = G_LV, inline = "piv")
+bool   pdOn     = input.bool(true, "Máximo y mínimo del día anterior", group = G_LV)
+bool   rthLvOn  = input.bool(true, "Máx./mín. de la sesión regular anterior (09:30-16:00 NY)", group = G_LV)
+bool   onLvOn   = input.bool(true, "Máx./mín. overnight (16:00-09:30 NY)", group = G_LV)
+string sessTz   = input.string("America/New_York", "Zona horaria de las sesiones", group = G_LV)
+float  man1     = input.float(0, "Niveles manuales (0 = no)", group = G_LV, inline = "man")
+float  man2     = input.float(0, "", group = G_LV, inline = "man")
+float  man3     = input.float(0, "", group = G_LV, inline = "man")
+float  tolAtr   = input.float(0.25, "Ancho del nivel (× ATR a cada lado)", minval = 0.05, step = 0.05, group = G_LV)
+bool   mergeOn  = input.bool(true, "Fusionar niveles casi iguales (×2, ×3)", group = G_LV, tooltip = "Un nuevo máximo/mínimo dentro de la banda de otro nivel no crea uno nuevo: suma un toque. En las pruebas, los niveles ×2 reaccionaron 5-6 puntos más que los ×1.")
+int    showN    = input.int(3, "Niveles visibles por lado (los más cercanos)", minval = 1, maxval = 10, group = G_LV)
+color  resCol   = input.color(#ef5350, "Resistencia", group = G_LV, inline = "lc")
+color  supCol   = input.color(#26a69a, "Soporte", group = G_LV, inline = "lc")
+color  manCol   = input.color(#f5c542, "Manual", group = G_LV, inline = "lc")
+
+// ═════════════════════════════ AYUDAS ══════════════════════════════════════
+color C_NONE = color.new(#000000, 100)
+int   LV_MAX = 15        // máximos/mínimos guardados por lado (se ven solo los más cercanos)
+
+f_px(float p)   => na(p) ? "—" : str.tostring(p, format.mintick)
+f_vol(float v)  => na(v) ? "—" : math.abs(v) >= 1000000 ? str.tostring(v / 1000000, "#.#") + "M" : math.abs(v) >= 10000 ? str.tostring(v / 1000, "#") + "K" : math.abs(v) >= 1000 ? str.tostring(v / 1000, "#.#") + "K" : str.tostring(v, "#")
+
+// ═════════════════════════════ FOOTPRINT ═══════════════════════════════════
+string ROOT   = syminfo.root
+int    TF_SEC = timeframe.in_seconds()
+float  tfMult = TF_SEC <= 60 ? 0.5 : TF_SEC <= 300 ? 1.0 : TF_SEC <= 900 ? 2.0 : TF_SEC <= 3600 ? 4.0 : 10.0
+float  rowPts = ROOT == "NQ" or ROOT == "MNQ" ? 1.0 : ROOT == "ES" or ROOT == "MES" ? 0.25 : ROOT == "YM" or ROOT == "MYM" ? 2.0 : ROOT == "GC" or ROOT == "MGC" or ROOT == "XAUUSD" ? 0.5 : na
+int    autoTk = na(rowPts) ? tkManual : math.max(1, math.round(rowPts * tfMult / syminfo.mintick))
+int    tkRow  = tkMode == TK_AUTO ? autoTk : tkManual
+
+string ltfAuto = TF_SEC <= 300 ? "5S" : TF_SEC <= 900 ? "15S" : TF_SEC <= 3600 ? "1" : TF_SEC <= 14400 ? "5" : "15"
+string ltfMain = ltfMode == LT_AUTO ? ltfAuto : ltfIn
+string ltfBack = TF_SEC <= 900 ? "1" : TF_SEC <= 3600 ? "5" : TF_SEC <= 14400 ? "15" : "60"
+[aH, aL, aO, aC, aV] = request.security_lower_tf(syminfo.tickerid, ltfMain, [high, low, open, close, volume], ignore_invalid_timeframe = true)
+[bH, bL, bO, bC, bV] = request.security_lower_tf(syminfo.tickerid, ltfBack, [high, low, open, close, volume], ignore_invalid_timeframe = true)
+bool useA = na(aC) ? false : array.size(aC) > 0
+bool useB = useA ? false : na(bC) ? false : array.size(bC) > 0
+array<float> iH = useA ? aH : bH
+array<float> iL = useA ? aL : bL
+array<float> iO = useA ? aO : bO
+array<float> iC = useA ? aC : bC
+array<float> iV = useA ? aV : bV
+bool hasFp = useA or useB ? array.sum(iV) > 0 : false
+
+// Precio más negociado de la vela (la burbuja)
+float nodePx  = na
+float nodeVol = na
+float nodeBuy = na
+float nodeSel = na
+
+if hasFp
+    float step = tkRow * syminfo.mintick
+    float lo   = array.min(iL)
+    float hi   = array.max(iH)
+    int   n0   = int(math.ceil((hi - lo) / step)) + 1
+    if n0 > MAX_ROWS
+        step := step * math.ceil(n0 / float(MAX_ROWS))
+    float gBase = math.floor(lo / step + 0.000001) * step
+    int   nRows = math.max(1, int(math.ceil((hi - gBase) / step - 0.000001)))
+    array<float> rBuy  = array.new<float>(nRows, 0.0)
+    array<float> rSell = array.new<float>(nRows, 0.0)
+    // Cada vela intrabar reparte su volumen entre los precios que cubre:
+    // compra si cierra arriba, venta si cierra abajo; doji: decide el cierre anterior.
+    float prevC = na
+    for k = 0 to array.size(iC) - 1
+        float h  = array.get(iH, k)
+        float l  = array.get(iL, k)
+        float o  = array.get(iO, k)
+        float c  = array.get(iC, k)
+        float v  = nz(array.get(iV, k))
+        float vb = c > o ? v : c < o ? 0.0 : na(prevC) ? v / 2 : c > prevC ? v : c < prevC ? 0.0 : v / 2
+        float vs = v - vb
+        prevC := c
+        int   r0 = math.max(0, math.min(nRows - 1, int(math.floor((l - gBase) / step))))
+        int   r1 = math.max(0, math.min(nRows - 1, int(math.floor((h - gBase) / step))))
+        float rg = h - l
+        for r = r0 to r1
+            float rowLo = gBase + r * step
+            float share = rg > 0 ? math.max(math.min(h, rowLo + step) - math.max(l, rowLo), 0) / rg : 1.0 / (r1 - r0 + 1)
+            array.set(rBuy, r, array.get(rBuy, r) + vb * share)
+            array.set(rSell, r, array.get(rSell, r) + vs * share)
+    float best = -1.0
+    for i = 0 to nRows - 1
+        float tot = array.get(rBuy, i) + array.get(rSell, i)
+        if tot > best
+            best    := tot
+            nodePx  := gBase + (i + 0.5) * step
+            nodeVol := tot
+            nodeBuy := array.get(rBuy, i)
+            nodeSel := array.get(rSell, i)
+
+float atr      = ta.atr(14)
+float avgNode  = ta.sma(nodeVol, 50)[1]
+float nodeRat  = hasFp and avgNode > 0 ? nodeVol / avgNode : na
+float nodeDom  = hasFp and nodeVol > 0 ? (nodeBuy - nodeSel) / nodeVol : na
+float prevLow  = low[1]
+float prevHigh = high[1]
+
+// ═════════════════════════════ RESISTENCIAS Y SOPORTES ═════════════════════
+// lado: -1 resistencia, 1 soporte, 0 manual (cambia según dónde está el precio)
+var array<int>   lvSide  = array.new<int>()
+var array<float> lvPx    = array.new<float>()
+var array<int>   lvKind  = array.new<int>()
+var array<int>   lvHits  = array.new<int>()     // veces que se formó ahí (×2, ×3)
+var array<int>   lvTouch = array.new<int>()     // veces que el precio volvió a tocarlo
+var array<box>   lvBox   = array.new<box>()
+
+int    HTF_SEC  = timeframe.in_seconds(htfTf)
+string HTF_NAME = HTF_SEC < 3600 ? str.tostring(HTF_SEC / 60) + "m" : HTF_SEC < 86400 ? str.tostring(HTF_SEC / 3600) + "h" : htfTf
+f_kindName(int kd, int sd) => kd == K_HTF ? (sd == -1 ? "RESISTENCIA " : "SOPORTE ") + HTF_NAME : kd == K_PIV ? (sd == -1 ? "RESISTENCIA" : "SOPORTE") : kd == K_PD ? (sd == -1 ? "MÁX. DÍA ANT." : "MÍN. DÍA ANT.") : kd == K_RTH ? (sd == -1 ? "MÁX. SESIÓN ANT." : "MÍN. SESIÓN ANT.") : kd == K_ON ? (sd == -1 ? "MÁX. OVERNIGHT" : "MÍN. OVERNIGHT") : "NIVEL MANUAL"
+
+f_addLevel(int sd, float px, int kd, int bornT) =>
+    array.push(lvSide, sd)
+    array.push(lvPx, px)
+    array.push(lvKind, kd)
+    array.push(lvHits, 1)
+    array.push(lvTouch, 0)
+    array.push(lvBox, box.new(bornT, px, time, px, xloc = xloc.bar_time, border_color = C_NONE, bgcolor = C_NONE, text_color = C_NONE, text_size = size.tiny, text_halign = text.align_right, text_valign = text.align_center))
+
+f_removeLevel(int i) =>
+    box.delete(array.get(lvBox, i))
+    array.remove(lvSide, i)
+    array.remove(lvPx, i)
+    array.remove(lvKind, i)
+    array.remove(lvHits, i)
+    array.remove(lvTouch, i)
+    array.remove(lvBox, i)
+
+// Nivel del mismo lado dentro de la banda (para fusionar): índice o -1
+f_findNear(int sd, float px, float tolPx) =>
+    int found = -1
+    if array.size(lvSide) > 0
+        for i = 0 to array.size(lvSide) - 1
+            if array.get(lvSide, i) == sd and math.abs(array.get(lvPx, i) - px) <= tolPx
+                found := i
+    found
+
+// Deja solo los LV_MAX máximos/mínimos más recientes de un lado
+f_trim(int sd) =>
+    int cnt = 0
+    for i = 0 to array.size(lvSide) - 1
+        if array.get(lvSide, i) == sd and (array.get(lvKind, i) == K_HTF or array.get(lvKind, i) == K_PIV)
+            cnt += 1
+    int excess = cnt - LV_MAX
+    int j      = 0
+    while excess > 0 and j < array.size(lvSide)
+        if array.get(lvSide, j) == sd and (array.get(lvKind, j) == K_HTF or array.get(lvKind, j) == K_PIV)
+            f_removeLevel(j)
+            excess -= 1
+        else
+            j += 1
+
+// Añade un nivel (o suma un toque al que ya hay en ese precio). Una resistencia
+// por debajo del precio o un soporte por encima ya están rotos: no se añaden.
+f_addOrMerge(int sd, float px, int kd, int bornT) =>
+    bool valid = not na(px) and (sd == -1 ? px > close : px < close)
+    if valid
+        int m = mergeOn and not na(atr) ? f_findNear(sd, px, tolAtr * atr) : -1
+        if m >= 0
+            array.set(lvHits, m, array.get(lvHits, m) + 1)
+        else
+            f_addLevel(sd, px, kd, bornT)
+            f_trim(sd)
+
+f_replaceKind(int kd) =>
+    if array.size(lvSide) > 0
+        for i = array.size(lvSide) - 1 to 0
+            if array.get(lvKind, i) == kd
+                f_removeLevel(i)
+
+// Niveles manuales
+if barstate.isfirst
+    if man1 > 0
+        f_addLevel(0, man1, K_MAN, time)
+    if man2 > 0
+        f_addLevel(0, man2, K_MAN, time)
+    if man3 > 0
+        f_addLevel(0, man3, K_MAN, time)
+
+// Máximos y mínimos de la temporalidad superior (vela ya cerrada: no repinta)
+[hPH, hPL, hPT] = request.security(syminfo.tickerid, htfTf, [ta.pivothigh(high, htfN, htfN)[1], ta.pivotlow(low, htfN, htfN)[1], time[htfN + 1]], lookahead = barmerge.lookahead_on)
+bool htfNew = ta.change(time(htfTf)) != 0
+if htfOn and htfNew
+    if not na(hPH)
+        f_addOrMerge(-1, hPH, K_HTF, hPT)
+    if not na(hPL)
+        f_addOrMerge(1, hPL, K_HTF, hPT)
+
+// Máximos y mínimos del propio gráfico (opcional)
+float pl = ta.pivotlow(low, pivN, pivN)
+float ph = ta.pivothigh(high, pivN, pivN)
+int   pT = time[pivN]
+if pivOn and not na(ph)
+    f_addOrMerge(-1, ph, K_PIV, pT)
+if pivOn and not na(pl)
+    f_addOrMerge(1, pl, K_PIV, pT)
+
+// Día anterior
+var float dHi = na
+var float dLo = na
+var int   dT  = na
+if timeframe.change("1D")
+    float yH = dHi
+    float yL = dLo
+    int   yT = dT
+    dHi := high
+    dLo := low
+    dT  := time
+    if pdOn and not na(yH)
+        f_replaceKind(K_PD)
+        f_addOrMerge(-1, yH, K_PD, yT)
+        f_addOrMerge(1, yL, K_PD, yT)
+else
+    dHi := na(dHi) ? high : math.max(dHi, high)
+    dLo := na(dLo) ? low : math.min(dLo, low)
+    dT  := na(dT) ? time : dT
+
+// Sesión regular (09:30-16:00 NY) y overnight: niveles clásicos de NQ
+bool inRth    = not na(time(timeframe.period, RTH_SESS, sessTz))
+bool rthStart = inRth and not inRth[1]
+bool rthEnd   = not inRth and inRth[1]
+var float rHi  = na
+var float rLo  = na
+var int   rT   = na
+var float onHi = na
+var float onLo = na
+var int   onT  = na
+if rthStart
+    if onLvOn and not na(onHi)
+        f_replaceKind(K_ON)
+        f_addOrMerge(-1, onHi, K_ON, onT)
+        f_addOrMerge(1, onLo, K_ON, onT)
+    rHi  := high
+    rLo  := low
+    rT   := time
+    onHi := na
+    onLo := na
+else if inRth
+    rHi := na(rHi) ? high : math.max(rHi, high)
+    rLo := na(rLo) ? low : math.min(rLo, low)
+if rthEnd
+    if rthLvOn and not na(rHi)
+        f_replaceKind(K_RTH)
+        f_addOrMerge(-1, rHi, K_RTH, rT)
+        f_addOrMerge(1, rLo, K_RTH, rT)
+    onHi := high
+    onLo := low
+    onT  := time
+else if not inRth and not rthStart
+    onHi := na(onHi) ? high : math.max(onHi, high)
+    onLo := na(onLo) ? low : math.min(onLo, low)
+    onT  := na(onT) ? time : onT
+
+// Toques y roturas (al cierre de cada vela)
+if barstate.isconfirmed and not na(atr) and array.size(lvSide) > 0
+    float tol = tolAtr * atr
+    for i = array.size(lvSide) - 1 to 0
+        int   kd = array.get(lvKind, i)
+        float lp = array.get(lvPx, i)
+        int   sd = kd == K_MAN ? (close < lp ? -1 : 1) : array.get(lvSide, i)
+        float near = lp + sd * tol
+        float far  = lp - sd * tol
+        bool  touch  = sd == 1 ? low <= near and prevLow > near : high >= near and prevHigh < near
+        bool  broken = sd == 1 ? close < far : close > far
+        if touch
+            array.set(lvTouch, i, array.get(lvTouch, i) + 1)
+        if broken and kd != K_MAN
+            f_removeLevel(i)
+        else if broken and kd == K_MAN
+            array.set(lvTouch, i, 0)
+
+// ═════════════════════════════ BURBUJAS ════════════════════════════════════
+// ¿La burbuja cae dentro de una resistencia o un soporte? Devuelve el índice o -1
+f_levelAt(float px, float tolPx) =>
+    int found = -1
+    if array.size(lvSide) > 0 and not na(px)
+        for i = 0 to array.size(lvSide) - 1
+            if math.abs(array.get(lvPx, i) - px) <= tolPx
+                found := i
+    found
+
+int   atLv    = hasFp and not na(atr) ? f_levelAt(nodePx, tolAtr * atr) : -1
+bool  bigNode = hasFp and not na(nodeRat) and nodeRat >= bubK
+bool  showBub = bubMode == BM_ALL ? bigNode : bubMode == BM_LEVEL ? bigNode and atLv >= 0 : false
+int   atSide  = atLv >= 0 ? (array.get(lvKind, atLv) == K_MAN ? (close < array.get(lvPx, atLv) ? -1 : 1) : array.get(lvSide, atLv)) : 0
+
+if showBub
+    color  c   = nodeDom >= domMin / 100.0 ? buyCol : nodeDom <= -domMin / 100.0 ? sellCol : neutCol
+    string sz  = nodeRat >= 4 ? size.huge : nodeRat >= 3 ? size.large : nodeRat >= 2 ? size.normal : size.small
+    string who = nodeDom >= domMin / 100.0 ? "dominan las COMPRAS agresivas" : nodeDom <= -domMin / 100.0 ? "dominan las VENTAS agresivas" : "equilibrado"
+    string tt  = f_px(nodePx) + " · " + f_vol(nodeVol) + " contratos (" + str.tostring(nodeRat, "#.#") + "× la media)"
+    tt := tt + "\nVendidos ≈ " + f_vol(nodeSel) + " · Comprados ≈ " + f_vol(nodeBuy) + " → " + who + " (reparto estimado)"
+    if atLv >= 0
+        tt := tt + "\nEn " + f_kindName(array.get(lvKind, atLv), atSide) + " " + f_px(array.get(lvPx, atLv))
+    label.new(bar_index, nodePx, "", style = label.style_circle, color = color.new(c, bubTransp), textcolor = C_NONE, size = sz, tooltip = tt)
+    if bubNum
+        label.new(bar_index, nodePx, f_vol(nodeVol), style = label.style_label_center, color = C_NONE, textcolor = color.white, size = size.tiny, tooltip = tt)
+
+// ═════════════════════════════ DIBUJO DE LOS NIVELES ═══════════════════════
+// Solo los `showN` más cercanos por encima (resistencias) y por debajo (soportes).
+// Más intenso = sin tocar todavía; borde grueso = ×2 o más.
+if barstate.islast and array.size(lvSide) > 0 and not na(atr)
+    float tol = tolAtr * atr
+    int   n   = array.size(lvSide)
+    array<bool> vis = array.new<bool>(n, false)
+    for pass = 0 to 1
+        int want = pass == 0 ? -1 : 1
+        for k = 1 to showN
+            int   bi = -1
+            float bd = 1e100
+            for i = 0 to n - 1
+                int   kd = array.get(lvKind, i)
+                float lp = array.get(lvPx, i)
+                int   sd = kd == K_MAN ? (close < lp ? -1 : 1) : array.get(lvSide, i)
+                float d  = math.abs(lp - close)
+                if sd == want and not array.get(vis, i) and d < bd
+                    bi := i
+                    bd := d
+            if bi >= 0
+                array.set(vis, bi, true)
+    for i = 0 to n - 1
+        box   b    = array.get(lvBox, i)
+        int   kd   = array.get(lvKind, i)
+        float lp   = array.get(lvPx, i)
+        int   sd   = kd == K_MAN ? (close < lp ? -1 : 1) : array.get(lvSide, i)
+        int   hits = array.get(lvHits, i)
+        int   tch  = array.get(lvTouch, i)
+        color base = kd == K_MAN ? manCol : sd == -1 ? resCol : supCol
+        int   fade = tch == 0 ? 0 : tch == 1 ? 25 : 40
+        bool  show = array.get(vis, i)
+        box.set_top(b, lp + tol)
+        box.set_bottom(b, lp - tol)
+        box.set_right(b, time + TF_SEC * 1000 * 8)
+        box.set_bgcolor(b, show ? color.new(base, math.min(95, 80 + fade / 3)) : C_NONE)
+        box.set_border_color(b, show ? color.new(base, math.min(90, (hits >= 2 ? 0 : 35) + fade)) : C_NONE)
+        box.set_border_width(b, hits >= 2 ? 2 : 1)
+        box.set_border_style(b, kd == K_HTF or kd == K_PIV or kd == K_MAN ? line.style_solid : line.style_dashed)
+        box.set_text_color(b, show ? color.new(base, math.min(80, fade)) : C_NONE)
+        box.set_text(b, f_kindName(kd, sd) + (hits >= 2 ? " ×" + str.tostring(hits) : "") + (tch == 0 ? "" : tch == 1 ? " · tocado 1 vez" : " · tocado " + str.tostring(tch) + " veces") + "  " + f_px(lp))
+
+// Aviso si no hay datos para las burbujas
+var table warnTbl = table.new(position.bottom_right, 1, 1)
+if barstate.islast and bubMode != BM_NONE and not hasFp
+    table.cell(warnTbl, 0, 0, "CH Burbujas: sin datos intrabar para esta vela", text_color = #f5b83d, text_size = size.small)
+
+// Alertas opcionales (no dibujan nada)
+alertcondition(showBub and atSide == -1 and barstate.isconfirmed, "Burbuja grande en una resistencia", "Burbuja grande en una resistencia · {{ticker}} {{interval}} · {{close}}")
+alertcondition(showBub and atSide == 1 and barstate.isconfirmed, "Burbuja grande en un soporte", "Burbuja grande en un soporte · {{ticker}} {{interval}} · {{close}}")

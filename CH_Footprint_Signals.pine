@@ -1,0 +1,689 @@
+//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  CH Footprint Signals by Sanchez · Pine Script v6
+//  Compatible con Alertsify y con TradingView (cualquier plan).
+//  Reconstruye el footprint de cada vela con velas de segundos (o de 1 minuto
+//  si no hay segundos) y marca con una BURBUJA el precio exacto donde ocurre
+//  la señal. El color dice hacia dónde va la orden:
+//      verde = COMPRA (BUY)      rojo = VENTA (SELL)
+//
+//  Señal principal (la única que pasó las pruebas con datos reales):
+//   AGOTAMIENTO · clímax de volumen agresivo (≥ 2× la media, delta ≥ 20 %)
+//                 que cierra en el extremo y barre el máximo/mínimo de 10
+//                 velas. Los agresores suelen quedar atrapados: se opera EN
+//                 CONTRA del clímax con el stop más allá del extremo.
+//  Señales experimentales (desactivadas: no mostraron ventaja en las pruebas):
+//   ABSORCIÓN y STACK IMB.
+//
+//  Pruebas (BTC y ETH, jul-oct 2026, velas de 1 s con volumen agresor real,
+//  60 % dentro / 40 % fuera de muestra): AGOTAMIENTO ganó el 53-58 % a 1R y el
+//  42-46 % a 2R, positivo los 4 meses en los dos. No son datos de NQ: la
+//  tabla "Resultados en este gráfico" lo mide en TU gráfico.
+//  Modo "Al cierre de vela": no repinta. No es asesoramiento financiero.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("CH Footprint Signals by Sanchez", shorttitle = "CH Footprint", overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+
+// ─────────────────────────────── Constantes ────────────────────────────────
+const string G_FP = "1 · Footprint"
+const string G_SG = "2 · Señales"
+const string G_CT = "3 · Filtros de contexto"
+const string G_RK = "4 · Entrada, stop y objetivos"
+const string G_UI = "5 · Estilo"
+const string G_ST = "6 · Resultados en este gráfico"
+const string G_AL = "7 · Alertas"
+
+const string TK_AUTO   = "Automático (según instrumento)"
+const string TK_MANUAL = "Manual"
+const string LT_AUTO   = "Automáticos (segundos)"
+const string LT_CUSTOM = "Elegidos"
+const string MD_CLOSE  = "Al cierre de vela (no repinta)"
+const string MD_RT     = "Tiempo real (dentro de la vela)"
+const string TX_FULL   = "Completo"
+const string TX_SHORT  = "Corto"
+const string TX_NONE   = "Solo burbuja"
+const string AF_TEXT   = "Texto"
+const string AF_JSON   = "JSON (webhook)"
+const string TH_DARK   = "Oscuro"
+const string TH_LIGHT  = "Claro"
+const string POS_TR    = "Arriba derecha"
+const string POS_TL    = "Arriba izquierda"
+const string POS_BR    = "Abajo derecha"
+const string POS_BL    = "Abajo izquierda"
+const int    T_EXH     = 1
+const int    T_ABS     = 2
+const int    T_STK     = 3
+const int    MAX_ROWS  = 150
+
+// ═══════════════════════════════ INPUTS ════════════════════════════════════
+// 1 · Footprint
+string tkMode   = input.string(TK_AUTO, "Tamaño de fila", options = [TK_AUTO, TK_MANUAL], group = G_FP, inline = "tk", tooltip = "Automático: NQ/MNQ 1 punto, ES/MES 0,25, YM/MYM 2 puntos y oro (GC/MGC/XAUUSD) 0,5 $ por fila en 2-5 min (la mitad en 1 min, el doble en 15 min, ×4 en 1 h). En otros símbolos se usan los ticks manuales. Lo ideal son 10-40 filas por vela: el panel te dice cuántas hay.")
+int    tkManual = input.int(4, "Ticks", minval = 1, group = G_FP, inline = "tk")
+string ltfMode  = input.string(LT_AUTO, "Datos intrabar", options = [LT_AUTO, LT_CUSTOM], group = G_FP, inline = "lt", tooltip = "Velas pequeñas con las que se construye el footprint. Automáticos: 5 s en gráficos de 1 min, 15 s hasta 5 min, 30 s hasta 15 min, 1 min hasta 1 h. Si no hay datos de segundos para una vela, se usa 1 minuto (el panel lo indica). En las pruebas, la señal AGOTAMIENTO dio lo mismo con 5 s, 15 s, 1 min o el footprint real.")
+string ltfIn    = input.timeframe("15S", "", group = G_FP, inline = "lt")
+float  imbPct   = input.float(300, "Imbalance mínimo (%)", minval = 100, step = 50, group = G_FP, tooltip = "300 % = las compras de una fila triplican las ventas de la fila de debajo (o al revés), como en un footprint clásico.")
+int    imbMin   = input.int(25, "Volumen mínimo de la fila para imbalance (%)", minval = 0, maxval = 200, group = G_FP, tooltip = "% del volumen medio por fila de la vela. Evita contar como imbalance filas casi vacías de los bordes.")
+int    extPct   = input.int(33, "Región de extremo (% de filas)", minval = 10, maxval = 50, group = G_FP, tooltip = "Parte baja / alta de la vela donde se coloca la burbuja y se busca la absorción.")
+int    volLen   = input.int(20, "Media de volumen (velas)", minval = 5, group = G_FP)
+
+// 2 · Señales
+string sigMode   = input.string(MD_CLOSE, "Modo", options = [MD_CLOSE, MD_RT], group = G_SG, tooltip = "Al cierre: la señal sale al cerrar la vela y no desaparece nunca (así se probó). Tiempo real: avisa antes, pero la vela aún no ha cerrado y la señal puede desaparecer; no está probado.")
+bool   exhOn     = input.bool(true, "AGOTAMIENTO (recomendada)", group = G_SG, inline = "ex", tooltip = "Clímax de volumen agresivo que cierra en el extremo y barre el máximo/mínimo reciente. Se opera EN CONTRA del clímax: tras un clímax comprador, VENTA; tras uno vendedor, COMPRA.")
+float  exhVolMin = input.float(2.0, "Vol ≥ ×", minval = 1, step = 0.1, group = G_SG, inline = "ex")
+int    exhDltMin = input.int(20, "|Δ| ≥ %", minval = 1, maxval = 100, group = G_SG, inline = "ex2")
+int    exhClose  = input.int(70, "Cierre en el extremo ≥ %", minval = 50, maxval = 100, group = G_SG, inline = "ex2")
+bool   exhSweep  = input.bool(true, "Solo si barre el máx./mín. de", group = G_SG, inline = "ex3")
+int    exhLook   = input.int(10, "velas", minval = 2, group = G_SG, inline = "ex3")
+bool   absOn     = input.bool(false, "ABSORCIÓN (experimental)", group = G_SG, inline = "ab", tooltip = "En las pruebas no mostró ventaja estable fuera de muestra. Actívala solo para medirla en tu gráfico con la tabla de resultados.")
+float  absVolMin = input.float(1.5, "Vol ≥ ×", minval = 0.5, step = 0.1, group = G_SG, inline = "ab")
+int    absDltMin = input.int(10, "Δ en el extremo ≥ %", minval = 1, maxval = 100, group = G_SG, inline = "ab2", tooltip = "Delta de la región de extremo en % del volumen total de la vela (negativo abajo para BUY, positivo arriba para SELL).")
+int    absClose  = input.int(60, "Cierre ≥ %", minval = 50, maxval = 100, group = G_SG, inline = "ab2")
+bool   absExtOn  = input.bool(true, "Solo si barre el mín./máx. de", group = G_SG, inline = "ab3")
+int    absLook   = input.int(10, "velas", minval = 2, group = G_SG, inline = "ab3")
+bool   stkOn     = input.bool(false, "STACK IMB (experimental)", group = G_SG, inline = "st", tooltip = "En las pruebas perdió tanto a mercado como en el retesteo de la zona. Actívala solo para medirla en tu gráfico.")
+int    stkMin    = input.int(3, "Filas seguidas ≥", minval = 2, group = G_SG, inline = "st")
+float  stkVolMin = input.float(1.0, "Vol ≥ ×", minval = 0, step = 0.1, group = G_SG, inline = "st")
+int    cooldown  = input.int(3, "Velas entre señales del mismo lado", minval = 0, group = G_SG)
+
+// 3 · Filtros de contexto
+bool   trendOn   = input.bool(false, "Filtro de tendencia EMA (solo STACK)", group = G_CT, inline = "tr")
+int    emaLen    = input.int(50, "", minval = 2, group = G_CT, inline = "tr")
+bool   sessOn    = input.bool(false, "Solo en sesión", group = G_CT, inline = "ss")
+string sessStr   = input.session("0930-1600", "", group = G_CT, inline = "ss")
+string sessTz    = input.string("America/New_York", "Zona horaria", group = G_CT)
+float  minRngAtr = input.float(0.0, "Rango mínimo de la vela (× ATR)", minval = 0, step = 0.1, group = G_CT)
+
+// 4 · Entrada, stop y objetivos
+float  slBuf    = input.float(0.05, "Margen del stop (× ATR)", minval = 0, step = 0.05, group = G_RK, tooltip = "Distancia extra más allá del máximo/mínimo de la vela del clímax.")
+float  minRisk  = input.float(0.20, "Riesgo mínimo (× ATR)", minval = 0.05, step = 0.05, group = G_RK)
+float  maxRisk  = input.float(0.60, "Riesgo máximo (× ATR)", minval = 0.1, step = 0.05, group = G_RK, tooltip = "Si el stop queda más lejos, la señal se descarta. En las pruebas, las señales con stop > 0,6 ATR perdían en los dos símbolos y en los dos tramos.")
+float  tp1R     = input.float(1.0, "TP1 (R)", minval = 0.1, step = 0.1, group = G_RK, inline = "tp")
+float  tp2R     = input.float(2.0, "TP2 (R)", minval = 0.1, step = 0.1, group = G_RK, inline = "tp", tooltip = "Con costes reales, el objetivo de 2R fue el que dejó ventaja (TP1 a 1R acierta más pero queda casi a cero).")
+bool   lvlOn    = input.bool(true, "Niveles de la última señal", group = G_RK, inline = "lv")
+int    lvlBars  = input.int(20, "velas", minval = 3, maxval = 400, group = G_RK, inline = "lv")
+
+// 5 · Estilo
+color  buyCol    = input.color(#22ab94, "BUY", group = G_UI, inline = "col")
+color  sellCol   = input.color(#f7525f, "SELL", group = G_UI, inline = "col")
+color  slCol     = input.color(#ff9800, "Stop", group = G_UI, inline = "col")
+int    bubTransp = input.int(30, "Transparencia de la burbuja", minval = 0, maxval = 90, group = G_UI)
+string txtMode   = input.string(TX_FULL, "Texto de la señal", options = [TX_FULL, TX_SHORT, TX_NONE], group = G_UI)
+bool   zoneOn    = input.bool(false, "Zonas STACK", group = G_UI, inline = "zn")
+int    zoneMax   = input.int(15, "activas máx.", minval = 1, maxval = 100, group = G_UI, inline = "zn")
+int    zoneBars  = input.int(100, "Duración de una zona (velas)", minval = 5, group = G_UI)
+bool   pocOn     = input.bool(false, "POC de cada vela", group = G_UI)
+bool   panelOn   = input.bool(true, "Panel", group = G_UI, inline = "pn")
+string panelPos  = input.string(POS_TR, "", options = [POS_TR, POS_TL, POS_BR, POS_BL], group = G_UI, inline = "pn")
+string uiTheme   = input.string(TH_DARK, "Fondo del gráfico", options = [TH_DARK, TH_LIGHT], group = G_UI)
+
+// 6 · Resultados en este gráfico
+bool   statsOn   = input.bool(true, "Medir cada señal", group = G_ST, inline = "so", tooltip = "Para cada señal mira, con las velas intrabar de 15 s, si toca antes el TP1/TP2 o el stop. Si los dos caen en la misma vela intrabar, cuenta como pérdida (criterio prudente). Las que no se resuelven en el plazo no cuentan. No incluye comisiones.")
+string statsPos  = input.string(POS_BR, "", options = [POS_TR, POS_TL, POS_BR, POS_BL], group = G_ST, inline = "so")
+int    statsBars = input.int(48, "Plazo máximo (velas)", minval = 5, maxval = 500, group = G_ST)
+
+// 7 · Alertas
+string alFmt    = input.string(AF_TEXT, "Formato del mensaje", options = [AF_TEXT, AF_JSON], group = G_AL, tooltip = "Texto: para móvil, email o ventana emergente. JSON: para reenviar por webhook a un bot o servicio externo.")
+bool   alRetest = input.bool(true, "Avisar cuando el precio vuelve a una zona STACK", group = G_AL)
+
+// ═════════════════════════════ PALETA Y AYUDAS ═════════════════════════════
+bool  isDark = uiTheme == TH_DARK
+color C_NONE = color.new(#000000, 100)
+color C_TEXT = isDark ? #d1d4dc : #131722
+color C_SUB  = isDark ? #787b86 : #6a6d78
+color C_CARD = isDark ? color.new(#131722, 8) : color.new(#ffffff, 8)
+color C_HEAD = isDark ? #1e222d : #eef0f4
+color C_GRID = isDark ? #2a2e39 : #d6d9e0
+color C_GOOD = #22ab94
+color C_MID  = #f5b83d
+color C_BAD  = #f7525f
+
+f_pos(string s) => s == POS_TR ? position.top_right : s == POS_TL ? position.top_left : s == POS_BR ? position.bottom_right : position.bottom_left
+f_px(float p)   => na(p) ? "—" : str.tostring(p, format.mintick)
+f_vol(float v)  => math.abs(v) >= 1000000 ? str.tostring(v / 1000000, "#.##") + "M" : math.abs(v) >= 1000 ? str.tostring(v / 1000, "#.##") + "K" : str.tostring(v, "#")
+f_dv(float v)   => na(v) ? "—" : (v > 0 ? "+" : "") + f_vol(v)
+f_pct(float x)  => na(x) ? "—" : (x > 0 ? "+" : "") + str.tostring(math.round(x * 100)) + " %"
+f_x(float x)    => na(x) ? "—" : str.tostring(x, "#.#") + "×"
+f_join(string a, string b) => a == "" ? b : a + " + " + b
+f_num(float x)  => str.tostring(x, format.mintick)
+
+// ═════════════════════════════ FOOTPRINT ═══════════════════════════════════
+// Tamaño de fila automático según el instrumento y la temporalidad.
+string ROOT     = syminfo.root
+int    TF_SEC   = timeframe.in_seconds()
+float  tfMult   = TF_SEC <= 60 ? 0.5 : TF_SEC <= 300 ? 1.0 : TF_SEC <= 900 ? 2.0 : TF_SEC <= 3600 ? 4.0 : 10.0
+float  rowPts   = ROOT == "NQ" or ROOT == "MNQ" ? 1.0 : ROOT == "ES" or ROOT == "MES" ? 0.25 : ROOT == "YM" or ROOT == "MYM" ? 2.0 : ROOT == "GC" or ROOT == "MGC" or ROOT == "XAUUSD" ? 0.5 : na
+int    autoTk   = na(rowPts) ? tkManual : math.max(1, math.round(rowPts * tfMult / syminfo.mintick))
+int    tkRow    = tkMode == TK_AUTO ? autoTk : tkManual
+bool   tkIsAuto = tkMode == TK_AUTO and not na(rowPts)
+
+// Velas intrabar: las elegidas (segundos) y 1 minuto (o más) como respaldo.
+string ltfAuto = TF_SEC <= 60 ? "5S" : TF_SEC <= 300 ? "15S" : TF_SEC <= 900 ? "30S" : TF_SEC <= 3600 ? "1" : TF_SEC <= 14400 ? "5" : "15"
+string ltfMain = ltfMode == LT_AUTO ? ltfAuto : ltfIn
+string ltfBack = TF_SEC <= 900 ? "1" : TF_SEC <= 3600 ? "5" : TF_SEC <= 14400 ? "15" : "60"
+[aH, aL, aO, aC, aV] = request.security_lower_tf(syminfo.tickerid, ltfMain, [high, low, open, close, volume], ignore_invalid_timeframe = true)
+[bH, bL, bO, bC, bV] = request.security_lower_tf(syminfo.tickerid, ltfBack, [high, low, open, close, volume], ignore_invalid_timeframe = true)
+// Ternarios en vez de "and" para no tocar un array vacío en ningún motor.
+bool useA = na(aC) ? false : array.size(aC) > 0
+bool useB = useA ? false : na(bC) ? false : array.size(bC) > 0
+array<float> iH = useA ? aH : bH
+array<float> iL = useA ? aL : bL
+array<float> iO = useA ? aO : bO
+array<float> iC = useA ? aC : bC
+array<float> iV = useA ? aV : bV
+string ltfUsed = useA ? ltfMain : useB ? ltfBack : ""
+bool   hasFp   = useA or useB ? array.sum(iV) > 0 : false
+
+// Datos de la vela
+float fpVol   = na
+float fpDelta = na
+float pocPx   = na
+int   nRows   = 0
+int   buyImb  = 0      // filas con imbalance comprador
+int   sellImb = 0      // filas con imbalance vendedor
+int   buyRun  = 0      // racha más larga de imbalances compradores seguidos
+int   sellRun = 0
+float bStkLo  = na     // zona de la racha compradora
+float bStkHi  = na
+float sStkLo  = na     // zona de la racha vendedora
+float sStkHi  = na
+float loDelta = 0.0    // delta de la región baja de la vela
+float hiDelta = 0.0    // delta de la región alta de la vela
+float loPx    = na     // fila con más ventas agresivas en la región baja
+float hiPx    = na     // fila con más compras agresivas en la región alta
+
+if hasFp
+    // 1) Rejilla de filas de precio fija (múltiplos del tamaño de fila)
+    float step = tkRow * syminfo.mintick
+    float lo   = array.min(iL)
+    float hi   = array.max(iH)
+    int   n0   = int(math.ceil((hi - lo) / step)) + 1
+    if n0 > MAX_ROWS
+        step := step * math.ceil(n0 / float(MAX_ROWS))
+    float gBase = math.floor(lo / step + 0.000001) * step
+    nRows := math.max(1, int(math.ceil((hi - gBase) / step - 0.000001)))
+    array<float> rBuy  = array.new<float>(nRows, 0.0)
+    array<float> rSell = array.new<float>(nRows, 0.0)
+
+    // 2) Cada vela intrabar reparte su volumen entre las filas que cubre.
+    //    Compra si cierra por encima de su apertura, venta si cierra por debajo.
+    //    Si es un doji, decide el cierre anterior; si tampoco, mitad y mitad.
+    //    (Probado contra el volumen agresor real: es el mejor de 4 métodos.)
+    float prevC = na
+    for k = 0 to array.size(iC) - 1
+        float h  = array.get(iH, k)
+        float l  = array.get(iL, k)
+        float o  = array.get(iO, k)
+        float c  = array.get(iC, k)
+        float v  = nz(array.get(iV, k))
+        float vb = c > o ? v : c < o ? 0.0 : na(prevC) ? v / 2 : c > prevC ? v : c < prevC ? 0.0 : v / 2
+        float vs = v - vb
+        prevC := c
+        int   r0 = math.max(0, math.min(nRows - 1, int(math.floor((l - gBase) / step))))
+        int   r1 = math.max(0, math.min(nRows - 1, int(math.floor((h - gBase) / step))))
+        float rg = h - l
+        for r = r0 to r1
+            float rowLo = gBase + r * step
+            float share = rg > 0 ? math.max(math.min(h, rowLo + step) - math.max(l, rowLo), 0) / rg : 1.0 / (r1 - r0 + 1)
+            array.set(rBuy, r, array.get(rBuy, r) + vb * share)
+            array.set(rSell, r, array.get(rSell, r) + vs * share)
+
+    float sumB = array.sum(rBuy)
+    float sumS = array.sum(rSell)
+    fpVol   := sumB + sumS
+    fpDelta := sumB - sumS
+
+    // 3) Lectura de filas (de abajo, índice 0, a arriba)
+    float ratio  = imbPct / 100.0
+    float minVol = fpVol / nRows * imbMin / 100.0
+    int   ext    = math.max(1, math.round(nRows * extPct / 100.0))
+    int   runB   = 0
+    int   runS   = 0
+    float runBLo = na
+    float runSLo = na
+    float loMax  = -1.0
+    float hiMax  = -1.0
+    float pocMax = -1.0
+    for i = 0 to nRows - 1
+        float dn = gBase + i * step
+        float up = dn + step
+        float md = (up + dn) / 2
+        float b  = array.get(rBuy, i)
+        float s  = array.get(rSell, i)
+        if b + s > pocMax
+            pocMax := b + s
+            pocPx  := md
+        // Imbalance en diagonal: compras de esta fila contra ventas de la de debajo,
+        // y ventas de esta fila contra compras de la de encima.
+        float sBelow = i > 0 ? array.get(rSell, i - 1) : na
+        float bAbove = i < nRows - 1 ? array.get(rBuy, i + 1) : na
+        bool  bImb   = not na(sBelow) and b > 0 and b >= minVol and b >= ratio * sBelow
+        bool  sImb   = not na(bAbove) and s > 0 and s >= minVol and s >= ratio * bAbove
+        if bImb
+            buyImb += 1
+            runBLo := runB == 0 ? dn : runBLo
+            runB   += 1
+            if runB > buyRun
+                buyRun := runB
+                bStkLo := runBLo
+                bStkHi := up
+        else
+            runB := 0
+        if sImb
+            sellImb += 1
+            runSLo := runS == 0 ? dn : runSLo
+            runS   += 1
+            if runS >= sellRun
+                sellRun := runS
+                sStkLo  := runSLo
+                sStkHi  := up
+        else
+            runS := 0
+        // Región baja: dónde se concentran las ventas agresivas
+        if i < ext
+            loDelta += b - s
+            if s > loMax
+                loMax := s
+                loPx  := md
+        // Región alta: dónde se concentran las compras agresivas
+        if i >= nRows - ext
+            hiDelta += b - s
+            if b > hiMax
+                hiMax := b
+                hiPx  := md
+
+// ═════════════════════════════ CONTEXTO ════════════════════════════════════
+float atr      = ta.atr(14)
+float avgVol   = ta.sma(fpVol, volLen)[1]
+float volRel   = hasFp and avgVol > 0 ? fpVol / avgVol : na
+float rng      = high - low
+float closePos = rng > 0 ? (close - low) / rng : 0.5     // 0 = cierre en el mínimo, 1 = en el máximo
+float dltPct   = hasFp and fpVol > 0 ? fpDelta / fpVol : 0.0
+float loDltPct = hasFp and fpVol > 0 ? loDelta / fpVol : 0.0
+float hiDltPct = hasFp and fpVol > 0 ? hiDelta / fpVol : 0.0
+float ema      = ta.ema(close, emaLen)
+float exhHigh  = ta.highest(high, exhLook)[1]
+float exhLow   = ta.lowest(low, exhLook)[1]
+float absHigh  = ta.highest(high, absLook)[1]
+float absLow   = ta.lowest(low, absLook)[1]
+bool  inSess   = not sessOn or not na(time(timeframe.period, sessStr, sessTz))
+bool  upTrend  = not trendOn or close > ema
+bool  dnTrend  = not trendOn or close < ema
+
+// CVD del día (delta acumulado)
+var float cvd = 0.0
+if timeframe.change("1D")
+    cvd := 0.0
+if hasFp
+    cvd := cvd + fpDelta
+
+// ═════════════════════════════ SEÑALES ═════════════════════════════════════
+bool base = hasFp and inSess and nRows >= 3 and fpVol > 0 and not na(volRel) and rng >= minRngAtr * atr
+
+// 1) AGOTAMIENTO: clímax comprador en máximos -> SELL · clímax vendedor en mínimos -> BUY
+bool exhSell = exhOn and base and volRel >= exhVolMin and dltPct >= exhDltMin / 100.0 and closePos >= exhClose / 100.0 and (not exhSweep or high >= exhHigh)
+bool exhBuy  = exhOn and base and volRel >= exhVolMin and dltPct <= -exhDltMin / 100.0 and closePos <= 1 - exhClose / 100.0 and (not exhSweep or low <= exhLow)
+// 2) ABSORCIÓN (experimental): ventas agresivas abajo y cierre arriba (BUY) / al revés (SELL)
+bool absBuy  = absOn and base and volRel >= absVolMin and loDltPct <= -absDltMin / 100.0 and closePos >= absClose / 100.0 and (not absExtOn or low <= absLow)
+bool absSell = absOn and base and volRel >= absVolMin and hiDltPct >= absDltMin / 100.0 and closePos <= 1 - absClose / 100.0 and (not absExtOn or high >= absHigh)
+// 3) STACK IMB (experimental): racha de imbalances del mismo lado con delta y cierre a favor
+bool stkBuy  = stkOn and base and buyRun >= stkMin and dltPct > 0 and closePos >= 0.5 and volRel >= stkVolMin and upTrend
+bool stkSell = stkOn and base and sellRun >= stkMin and dltPct < 0 and closePos <= 0.5 and volRel >= stkVolMin and dnTrend
+
+bool anyBuy  = exhBuy or absBuy or stkBuy
+bool anySell = exhSell or absSell or stkSell
+// Si en la misma vela hay señales de los dos lados, no hay dirección clara: se descarta.
+int  side    = anyBuy and not anySell ? 1 : anySell and not anyBuy ? -1 : 0
+bool isExh   = side == 1 ? exhBuy : side == -1 ? exhSell : false
+bool isAbs   = side == 1 ? absBuy : side == -1 ? absSell : false
+bool isStk   = side == 1 ? stkBuy : side == -1 ? stkSell : false
+int  primary = isExh ? T_EXH : isAbs ? T_ABS : isStk ? T_STK : 0
+int  stkLen  = side == 1 ? buyRun : side == -1 ? sellRun : 0
+
+// Entrada, stop y objetivos
+// AGOTAMIENTO y ABSORCIÓN: stop más allá del extremo de la vela. STACK: más allá de la zona.
+float entry  = close
+float slBase = primary == T_STK ? (side == 1 ? (bStkLo < close ? bStkLo : low) : (sStkHi > close ? sStkHi : high)) : (side == 1 ? low : high)
+float slRaw  = slBase - side * slBuf * atr
+float sl     = side == 1 ? math.min(slRaw, entry - minRisk * atr) : math.max(slRaw, entry + minRisk * atr)
+float risk   = math.abs(entry - sl)
+float tp1    = entry + side * tp1R * risk
+float tp2    = entry + side * tp2R * risk
+float zLo    = side == 1 ? bStkLo : sStkLo
+float zHi    = side == 1 ? bStkHi : sStkHi
+// Burbuja: fila donde se concentró la agresión atrapada (o centro del stack)
+float bubPx  = primary == T_STK ? (zLo + zHi) / 2 : side == 1 ? loPx : hiPx
+bubPx       := na(bubPx) ? close : bubPx
+bool  riskOk = risk <= maxRisk * atr
+
+// Confirmación y enfriamiento
+bool rtMode  = sigMode == MD_RT
+bool evalNow = rtMode or barstate.isconfirmed
+var int lastBuyBar  = na
+var int lastSellBar = na
+bool coolOk  = side == 1 ? (na(lastBuyBar) or bar_index - lastBuyBar > cooldown) : side == -1 ? (na(lastSellBar) or bar_index - lastSellBar > cooldown) : false
+bool signal  = side != 0 and riskOk and coolOk and evalNow
+bool buySig  = signal and side == 1
+bool sellSig = signal and side == -1
+
+// ═════════════════════════════ RESULTADOS EN ESTE GRÁFICO ══════════════════
+// Cada señal se sigue con las velas intrabar (15 s): TP antes que stop = acierto.
+// Si stop y TP caen en la misma vela intrabar = pérdida. Sin datos intrabar se
+// usa la vela del gráfico (más pesimista). Índices: 0 total, 1-3 tipos.
+// (Con velas de 5 min y stops ajustados, mirar solo la vela del gráfico daba
+// un 36 % de acierto cuando el real era del 56 %.)
+var array<int>   tsSide = array.new<int>()
+var array<int>   tsType = array.new<int>()
+var array<int>   tsBar  = array.new<int>()
+var array<float> tsSl   = array.new<float>()
+var array<float> tsTp1  = array.new<float>()
+var array<float> tsTp2  = array.new<float>()
+var array<int>   tsR1   = array.new<int>()      // 0 abierta · 1 TP1 · -1 stop
+var array<int>   tsR2   = array.new<int>()
+var array<int>   stN1   = array.new<int>(4, 0)
+var array<int>   stW1   = array.new<int>(4, 0)
+var array<int>   stN2   = array.new<int>(4, 0)
+var array<int>   stW2   = array.new<int>(4, 0)
+
+f_count(array<int> n, array<int> w, int ty, bool win) =>
+    array.set(n, 0, array.get(n, 0) + 1)
+    array.set(n, ty, array.get(n, ty) + 1)
+    array.set(w, 0, array.get(w, 0) + (win ? 1 : 0))
+    array.set(w, ty, array.get(w, ty) + (win ? 1 : 0))
+
+bool statIntra = useA or useB
+int  statSubs  = statIntra ? array.size(iH) : 1
+
+if statsOn and barstate.isconfirmed and array.size(tsSide) > 0
+    for i = array.size(tsSide) - 1 to 0
+        if bar_index > array.get(tsBar, i)
+            int   sd   = array.get(tsSide, i)
+            float sl0  = array.get(tsSl, i)
+            float t1   = array.get(tsTp1, i)
+            float t2   = array.get(tsTp2, i)
+            int   res1 = array.get(tsR1, i)
+            int   res2 = array.get(tsR2, i)
+            // Recorre las velas intrabar en orden; la primera que toca decide.
+            for k = 0 to statSubs - 1
+                float hh      = statIntra ? array.get(iH, k) : high
+                float ll      = statIntra ? array.get(iL, k) : low
+                bool  stopHit = sd == 1 ? ll <= sl0 : hh >= sl0
+                bool  hit1    = sd == 1 ? hh >= t1 : ll <= t1
+                bool  hit2    = sd == 1 ? hh >= t2 : ll <= t2
+                if res1 == 0
+                    res1 := stopHit ? -1 : hit1 ? 1 : 0
+                if res2 == 0
+                    res2 := stopHit ? -1 : hit2 ? 1 : 0
+            array.set(tsR1, i, res1)
+            array.set(tsR2, i, res2)
+            bool expired = bar_index - array.get(tsBar, i) >= statsBars
+            if (res1 != 0 and res2 != 0) or expired
+                int ty = array.get(tsType, i)
+                if res1 != 0
+                    f_count(stN1, stW1, ty, res1 == 1)
+                if res2 != 0
+                    f_count(stN2, stW2, ty, res2 == 1)
+                array.remove(tsSide, i)
+                array.remove(tsType, i)
+                array.remove(tsBar, i)
+                array.remove(tsSl, i)
+                array.remove(tsTp1, i)
+                array.remove(tsTp2, i)
+                array.remove(tsR1, i)
+                array.remove(tsR2, i)
+
+// ═════════════════════════════ ZONAS STACK ═════════════════════════════════
+var array<box>  zBox  = array.new<box>()
+var array<int>  zSide = array.new<int>()
+var array<int>  zBar  = array.new<int>()
+var array<bool> zOut  = array.new<bool>()    // el precio ya salió de la zona
+var array<bool> zHit  = array.new<bool>()    // ya hubo retesteo
+
+bool  retestBuy  = false
+bool  retestSell = false
+float rtLo       = na
+float rtHi       = na
+
+if array.size(zBox) > 0
+    for i = array.size(zBox) - 1 to 0
+        box   b  = array.get(zBox, i)
+        int   s  = array.get(zSide, i)
+        float zt = box.get_top(b)
+        float zb = box.get_bottom(b)
+        bool  broken  = evalNow and (s == 1 ? close < zb : close > zt)
+        bool  expired = bar_index - array.get(zBar, i) >= zoneBars
+        if broken or expired
+            box.set_right(b, bar_index)
+            box.set_bgcolor(b, color.new(s == 1 ? buyCol : sellCol, 94))
+            box.set_border_style(b, line.style_dotted)
+            array.remove(zBox, i)
+            array.remove(zSide, i)
+            array.remove(zBar, i)
+            array.remove(zOut, i)
+            array.remove(zHit, i)
+        else
+            box.set_right(b, bar_index + 1)
+            if evalNow and bar_index > array.get(zBar, i)
+                if not array.get(zOut, i) and (s == 1 ? low > zt : high < zb)
+                    array.set(zOut, i, true)
+                else if array.get(zOut, i) and not array.get(zHit, i) and (s == 1 ? low <= zt : high >= zb)
+                    array.set(zHit, i, true)
+                    rtLo := zb
+                    rtHi := zt
+                    if s == 1
+                        retestBuy := true
+                    else
+                        retestSell := true
+
+// ═════════════════════════════ DIBUJO DE SEÑALES ═══════════════════════════
+var int    lsSide  = 0
+var string lsTypes = ""
+var float  lsVol   = na
+var int    lsBar   = na
+var float  lsEntry = na
+var float  lsSl    = na
+var float  lsTp1   = na
+var float  lsTp2   = na
+var array<line>  lvLines  = array.new<line>()
+var array<label> lvLabels = array.new<label>()
+
+if signal
+    if side == 1
+        lastBuyBar := bar_index
+    else
+        lastSellBar := bar_index
+    color c = side == 1 ? buyCol : sellCol
+
+    string types   = ""
+    string typesJs = ""
+    string abbr    = ""
+    if isExh
+        types   := f_join(types, "AGOTAMIENTO")
+        typesJs := f_join(typesJs, "agotamiento")
+        abbr    := abbr == "" ? "AGOT" : abbr
+    if isAbs
+        types   := f_join(types, "ABSORCIÓN")
+        typesJs := f_join(typesJs, "absorcion")
+        abbr    := abbr == "" ? "ABS" : abbr
+    if isStk
+        types   := f_join(types, "STACK IMB")
+        typesJs := f_join(typesJs, "stack")
+        abbr    := abbr == "" ? "STK" : abbr
+
+    string why = ""
+    if primary == T_EXH
+        why := side == -1 ? "Clímax comprador: volumen " + f_x(volRel) + " la media, delta " + f_pct(dltPct) + " y cierre arriba" + (exhSweep ? " en máximos de " + str.tostring(exhLook) + " velas" : "") + ". Los compradores agresivos suelen quedar atrapados: VENTA con el stop sobre el máximo." : "Clímax vendedor: volumen " + f_x(volRel) + " la media, delta " + f_pct(dltPct) + " y cierre abajo" + (exhSweep ? " en mínimos de " + str.tostring(exhLook) + " velas" : "") + ". Los vendedores agresivos suelen quedar atrapados: COMPRA con el stop bajo el mínimo."
+    else if primary == T_ABS
+        why := side == 1 ? "Vendedores agresivos en la parte baja (Δ " + f_dv(loDelta) + ") absorbidos por compras pasivas: el precio cerró al " + str.tostring(math.round(closePos * 100)) + " % del rango de la vela." : "Compradores agresivos en la parte alta (Δ " + f_dv(hiDelta) + ") absorbidos por ventas pasivas: el precio cerró al " + str.tostring(math.round(closePos * 100)) + " % del rango de la vela."
+    else
+        why := str.tostring(stkLen) + " filas seguidas con imbalance " + (side == 1 ? "comprador: iniciativa compradora. La zona queda como soporte." : "vendedor: iniciativa vendedora. La zona queda como resistencia.")
+
+    // Detalle completo (al pasar el ratón por la burbuja o la etiqueta)
+    string tt = (side == 1 ? "▲ BUY · COMPRA" : "▼ SELL · VENTA") + "  ·  " + types
+    tt := tt + "\nPrecio de la burbuja: " + f_px(bubPx)
+    tt := tt + "\n\nOrden: " + (side == 1 ? "COMPRA (verde)" : "VENTA (rojo)")
+    tt := tt + "\nEntrada: " + f_px(entry) + " (cierre de la vela)"
+    if isStk
+        tt := tt + "\nAlternativa: límite en la zona " + f_px(zLo) + " – " + f_px(zHi)
+    tt := tt + "\nStop: " + f_px(sl) + "  (riesgo " + f_px(risk) + " = " + str.tostring(risk / atr, "#.##") + " ATR)"
+    tt := tt + "\nTP1 " + str.tostring(tp1R) + "R: " + f_px(tp1) + "   ·   TP2 " + str.tostring(tp2R) + "R: " + f_px(tp2)
+    tt := tt + "\n\nVolumen " + f_x(volRel) + " la media   ·   Δ vela " + f_dv(fpDelta) + " (" + f_pct(dltPct) + ")"
+    tt := tt + "\nImbalances: " + str.tostring(buyImb) + " compra · " + str.tostring(sellImb) + " venta"
+    tt := tt + "\n\n" + why
+
+    // Burbuja en el precio exacto. Tamaño = volumen relativo del clímax
+    // (informativo: en las pruebas, más volumen no dio mejores resultados).
+    string bsz = volRel >= 4 ? size.huge : volRel >= 3 ? size.large : volRel >= 2 ? size.normal : size.small
+    label.new(bar_index, bubPx, "", style = label.style_circle, color = color.new(c, bubTransp), textcolor = C_NONE, size = bsz, tooltip = tt)
+
+    // Etiqueta con la dirección de la orden
+    if txtMode != TX_NONE
+        string head = side == 1 ? "▲ BUY" : "▼ SELL"
+        string lt   = txtMode == TX_FULL ? head + " · " + types + "\n@ " + f_px(bubPx) + " · Vol " + f_x(volRel) : head + " " + abbr
+        label.new(bar_index, side == 1 ? low : high, lt, yloc = side == 1 ? yloc.belowbar : yloc.abovebar, style = side == 1 ? label.style_label_up : label.style_label_down, color = color.new(c, 10), textcolor = color.white, size = size.small, tooltip = tt)
+
+    // Zona STACK (soporte / resistencia del order flow)
+    if zoneOn and isStk and not na(zLo) and not na(zHi)
+        box zbx = box.new(bar_index, zHi, bar_index + 1, zLo, border_color = color.new(c, 40), bgcolor = color.new(c, 85), text = side == 1 ? "STACK BUY" : "STACK SELL", text_color = color.new(c, 15), text_size = size.tiny, text_halign = text.align_right, text_valign = text.align_center)
+        array.push(zBox, zbx)
+        array.push(zSide, side)
+        array.push(zBar, bar_index)
+        array.push(zOut, false)
+        array.push(zHit, false)
+        if array.size(zBox) > zoneMax
+            box.delete(array.shift(zBox))
+            array.shift(zSide)
+            array.shift(zBar)
+            array.shift(zOut)
+            array.shift(zHit)
+
+    // Niveles de la última señal
+    if lvlOn
+        while array.size(lvLines) > 0
+            line.delete(array.pop(lvLines))
+        while array.size(lvLabels) > 0
+            label.delete(array.pop(lvLabels))
+        int x2 = bar_index + lvlBars
+        array.push(lvLines, line.new(bar_index, entry, x2, entry, color = c, width = 2))
+        array.push(lvLines, line.new(bar_index, sl, x2, sl, color = slCol, width = 1, style = line.style_dashed))
+        array.push(lvLines, line.new(bar_index, tp1, x2, tp1, color = color.new(c, 20), width = 1, style = line.style_dotted))
+        array.push(lvLines, line.new(bar_index, tp2, x2, tp2, color = color.new(c, 20), width = 1, style = line.style_dotted))
+        array.push(lvLabels, label.new(x2, entry, "Entrada " + f_px(entry), style = label.style_label_left, color = C_NONE, textcolor = c, size = size.small))
+        array.push(lvLabels, label.new(x2, sl, "SL " + f_px(sl), style = label.style_label_left, color = C_NONE, textcolor = slCol, size = size.small))
+        array.push(lvLabels, label.new(x2, tp1, "TP1 " + f_px(tp1), style = label.style_label_left, color = C_NONE, textcolor = c, size = size.small))
+        array.push(lvLabels, label.new(x2, tp2, "TP2 " + f_px(tp2), style = label.style_label_left, color = C_NONE, textcolor = c, size = size.small))
+
+    // Seguimiento para la tabla de resultados
+    if statsOn
+        array.push(tsSide, side)
+        array.push(tsType, primary)
+        array.push(tsBar, bar_index)
+        array.push(tsSl, sl)
+        array.push(tsTp1, tp1)
+        array.push(tsTp2, tp2)
+        array.push(tsR1, 0)
+        array.push(tsR2, 0)
+
+    // Memoria de la última señal (panel)
+    lsSide  := side
+    lsTypes := types
+    lsVol   := volRel
+    lsBar   := bar_index
+    lsEntry := entry
+    lsSl    := sl
+    lsTp1   := tp1
+    lsTp2   := tp2
+
+    // Alerta con todos los datos
+    string msg = ""
+    if alFmt == AF_JSON
+        msg := '{"ticker":"' + syminfo.tickerid + '","tf":"' + timeframe.period + '","side":"' + (side == 1 ? "buy" : "sell") + '","type":"' + typesJs + '","price":' + f_num(bubPx) + ',"entry":' + f_num(entry) + ',"sl":' + f_num(sl) + ',"tp1":' + f_num(tp1) + ',"tp2":' + f_num(tp2) + ',"delta":' + str.tostring(math.round(fpDelta)) + ',"vol_rel":' + str.tostring(volRel, "#.##") + ',"risk_atr":' + str.tostring(risk / atr, "#.##") + '}'
+    else
+        msg := (side == 1 ? "🟢 BUY" : "🔴 SELL") + " · " + types + " · " + syminfo.ticker + " " + timeframe.period
+        msg := msg + "\nBurbuja " + f_px(bubPx) + " · Vol " + f_x(volRel) + " la media · Δ " + f_dv(fpDelta) + " (" + f_pct(dltPct) + ")"
+        msg := msg + "\nEntrada " + f_px(entry) + " · SL " + f_px(sl) + " · TP1 " + f_px(tp1) + " · TP2 " + f_px(tp2)
+    alert(msg, rtMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
+
+// Alerta de retesteo de una zona STACK
+if alRetest and (retestBuy or retestSell)
+    string rmsg = ""
+    if alFmt == AF_JSON
+        rmsg := '{"ticker":"' + syminfo.tickerid + '","tf":"' + timeframe.period + '","side":"' + (retestBuy ? "buy" : "sell") + '","type":"retest_stack","zone_low":' + f_num(rtLo) + ',"zone_high":' + f_num(rtHi) + ',"price":' + f_num(close) + '}'
+    else
+        rmsg := (retestBuy ? "🟢 Retesteo zona STACK BUY " : "🔴 Retesteo zona STACK SELL ") + f_px(rtLo) + " – " + f_px(rtHi) + " · " + syminfo.ticker + " " + timeframe.period + " · precio " + f_px(close)
+    alert(rmsg, rtMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
+
+// ═════════════════════════════ PLOTS ═══════════════════════════════════════
+plot(pocOn ? pocPx : na, "POC de la vela", color.new(C_TEXT, 40), 2, plot.style_cross)
+plot(fpDelta, "Δ vela", display = display.data_window)
+plot(volRel, "Volumen relativo", display = display.data_window)
+plot(cvd, "CVD del día", display = display.data_window)
+
+// ═════════════════════════════ PANEL ═══════════════════════════════════════
+var table pnl = table.new(f_pos(panelPos), 2, 11, bgcolor = C_CARD, frame_color = C_GRID, frame_width = 1, border_color = C_GRID, border_width = 1)
+
+f_row(table t, int r, string k, string v, color vc) =>
+    table.cell(t, 0, r, k, text_color = C_SUB, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, r, v, text_color = vc, text_size = size.small, text_halign = text.align_right)
+
+if panelOn and barstate.isfirst
+    table.merge_cells(pnl, 0, 0, 1, 0)
+    table.merge_cells(pnl, 0, 10, 1, 10)
+
+if panelOn and barstate.islast
+    table.cell(pnl, 0, 0, "CH Footprint  ·  by Sanchez  ·  " + timeframe.period, text_color = C_TEXT, bgcolor = C_HEAD, text_size = size.small, text_halign = text.align_center)
+    string rowsHint = nRows > 60 ? "  (sube ticks)" : nRows > 0 and nRows < 6 ? "  (baja ticks)" : ""
+    string srcHint  = useA ? "" : useB ? "  (sin segundos)" : ""
+    string fpTxt    = hasFp ? "✔ " + str.tostring(nRows) + " filas · " + str.tostring(tkRow) + " ticks" + (tkIsAuto ? " (auto)" : "") + " · datos " + ltfUsed + srcHint + rowsHint : "✖ sin datos intrabar o sin volumen"
+    f_row(pnl, 1, "Footprint", fpTxt, hasFp ? C_TEXT : sellCol)
+    f_row(pnl, 2, "Δ vela", f_dv(fpDelta) + "  (" + f_pct(dltPct) + ")", nz(fpDelta) >= 0 ? buyCol : sellCol)
+    f_row(pnl, 3, "Volumen", f_x(volRel) + " la media", nz(volRel) >= exhVolMin ? C_TEXT : C_SUB)
+    f_row(pnl, 4, "CVD del día", f_dv(cvd), cvd >= 0 ? buyCol : sellCol)
+    f_row(pnl, 5, "Imbalances", "▲ " + str.tostring(buyImb) + " · ▼ " + str.tostring(sellImb) + "  (racha " + str.tostring(math.max(buyRun, sellRun)) + ")", C_TEXT)
+    color lsCol = lsSide == 1 ? buyCol : lsSide == -1 ? sellCol : C_SUB
+    f_row(pnl, 6, "Última señal", lsSide == 0 ? "—" : (lsSide == 1 ? "▲ BUY · " : "▼ SELL · ") + lsTypes, lsCol)
+    f_row(pnl, 7, "Vol · hace", lsSide == 0 ? "—" : f_x(lsVol) + " · " + str.tostring(bar_index - lsBar) + " velas", lsCol)
+    f_row(pnl, 8, "Entrada · SL", lsSide == 0 ? "—" : f_px(lsEntry) + " · " + f_px(lsSl), C_TEXT)
+    f_row(pnl, 9, "TP1 · TP2", lsSide == 0 ? "—" : f_px(lsTp1) + " · " + f_px(lsTp2), C_TEXT)
+    table.cell(pnl, 0, 10, "Pasa el ratón por la burbuja para ver el detalle", text_color = C_SUB, text_size = size.tiny, text_halign = text.align_center)
+
+// ═════════════════════════════ TABLA DE RESULTADOS ═════════════════════════
+var table stTbl = table.new(f_pos(statsPos), 5, 7, bgcolor = C_CARD, frame_color = C_GRID, frame_width = 1, border_color = C_GRID, border_width = 1)
+
+f_stRow(int r, string name, int k) =>
+    int   a  = array.get(stN1, k)
+    int   b  = array.get(stN2, k)
+    float p1 = a > 0 ? array.get(stW1, k) * 1.0 / a : na
+    float p2 = b > 0 ? array.get(stW2, k) * 1.0 / b : na
+    float e2 = b > 0 ? (array.get(stW2, k) * (tp2R + 1) - b) * 1.0 / b : na
+    bool  few = b < 30
+    color c1 = na(p1) or few ? C_SUB : p1 >= 1.1 / (tp1R + 1) ? C_GOOD : p1 >= 1.0 / (tp1R + 1) ? C_MID : C_BAD
+    color c2 = na(p2) or few ? C_SUB : p2 >= 1.2 / (tp2R + 1) ? C_GOOD : p2 >= 1.0 / (tp2R + 1) ? C_MID : C_BAD
+    color c3 = na(e2) or few ? C_SUB : e2 > 0 ? C_GOOD : C_BAD
+    table.cell(stTbl, 0, r, name, text_color = C_TEXT, text_size = size.small, text_halign = text.align_left)
+    table.cell(stTbl, 1, r, str.tostring(b), text_color = C_SUB, text_size = size.small)
+    table.cell(stTbl, 2, r, na(p1) ? "—" : str.tostring(math.round(p1 * 100)) + " %", text_color = c1, text_size = size.small)
+    table.cell(stTbl, 3, r, na(p2) ? "—" : str.tostring(math.round(p2 * 100)) + " %", text_color = c2, text_size = size.small)
+    table.cell(stTbl, 4, r, na(e2) ? "—" : (e2 > 0 ? "+" : "") + str.tostring(e2, "#.##") + " R", text_color = c3, text_size = size.small)
+
+if statsOn and barstate.isfirst
+    table.merge_cells(stTbl, 0, 0, 4, 0)
+    table.merge_cells(stTbl, 0, 6, 4, 6)
+
+if statsOn and barstate.islast
+    table.cell(stTbl, 0, 0, "Resultados en este gráfico  ·  " + syminfo.ticker + " " + timeframe.period, text_color = C_TEXT, bgcolor = C_HEAD, text_size = size.small, text_halign = text.align_center)
+    table.cell(stTbl, 0, 1, "Señal", text_color = C_SUB, bgcolor = C_HEAD, text_size = size.tiny, text_halign = text.align_left)
+    table.cell(stTbl, 1, 1, "n", text_color = C_SUB, bgcolor = C_HEAD, text_size = size.tiny)
+    table.cell(stTbl, 2, 1, "gana " + str.tostring(tp1R) + "R", text_color = C_SUB, bgcolor = C_HEAD, text_size = size.tiny)
+    table.cell(stTbl, 3, 1, "gana " + str.tostring(tp2R) + "R", text_color = C_SUB, bgcolor = C_HEAD, text_size = size.tiny)
+    table.cell(stTbl, 4, 1, "media " + str.tostring(tp2R) + "R", text_color = C_SUB, bgcolor = C_HEAD, text_size = size.tiny)
+    f_stRow(2, "Agotamiento", T_EXH)
+    f_stRow(3, "Absorción", T_ABS)
+    f_stRow(4, "Stack", T_STK)
+    f_stRow(5, "Total", 0)
+    table.cell(stTbl, 0, 6, "Sin comisiones · resuelto con velas de " + (statIntra ? ltfUsed : timeframe.period) + " · gris = menos de 30", text_color = C_SUB, text_size = size.tiny, text_halign = text.align_left)
+
+// ═════════════════════════════ ALERTAS FIJAS ═══════════════════════════════
+alertcondition(buySig, "Footprint · BUY", "🟢 BUY footprint · {{ticker}} {{interval}} · precio {{close}}")
+alertcondition(sellSig, "Footprint · SELL", "🔴 SELL footprint · {{ticker}} {{interval}} · precio {{close}}")
+alertcondition(signal, "Footprint · cualquier señal", "Señal footprint · {{ticker}} {{interval}} · precio {{close}}")
+alertcondition(retestBuy, "Retesteo zona STACK BUY", "🟢 Retesteo zona STACK BUY · {{ticker}} {{interval}} · precio {{close}}")
+alertcondition(retestSell, "Retesteo zona STACK SELL", "🔴 Retesteo zona STACK SELL · {{ticker}} {{interval}} · precio {{close}}")

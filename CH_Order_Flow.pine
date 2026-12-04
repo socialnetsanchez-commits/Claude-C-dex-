@@ -1,0 +1,530 @@
+//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  CH Order Flow by Sanchez · Pine Script v6 · compatible con Alertsify
+//  Footprint dentro de cada vela (como ATAS / Sierra Chart):
+//   · Cada fila de precio: contratos VENDIDOS × COMPRADOS agresivamente.
+//   · Fondo = mapa de calor del volumen de la fila. Borde amarillo = POC.
+//   · Texto verde/rojo = imbalance comprador/vendedor (300 % en diagonal).
+//   · Barra lateral = stack de 3+ imbalances seguidos.
+//   · Debajo de cada vela: delta (Δ) y volumen.
+//   · Panel: volumen relativo, delta, CVD del día, POC e imbalances.
+//   · Señal AGOTAMIENTO (la mejor de las probadas con datos reales) con su
+//     entrada, stop, objetivos y la tabla de resultados en tu gráfico.
+//
+//  De dónde salen los números: el footprint se reconstruye con velas de 5 s
+//  (compra si la vela pequeña cierra arriba, venta si cierra abajo). Medido
+//  contra el volumen agresor real (BTC/ETH, 1 s): el VOLUMEN y el POC de cada
+//  fila son fiables (correlación 0,86-0,96; POC a ±1 fila el 78-89 %); el
+//  REPARTO compra/venta de cada fila es una estimación (correlación 0,3-0,6).
+//  No es el bid/ask tick a tick. No es asesoramiento financiero.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("CH Order Flow by Sanchez", shorttitle = "CH Order Flow", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500)
+
+// ─────────────────────────────── Constantes ────────────────────────────────
+const string G_FP = "1 · Datos del footprint"
+const string G_VI = "2 · Footprint en el gráfico"
+const string G_SG = "3 · Señal AGOTAMIENTO"
+const string G_UI = "4 · Estilo y panel"
+const string G_ST = "5 · Resultados en este gráfico"
+const string G_AL = "6 · Alertas"
+
+const string TK_AUTO   = "Automático (según instrumento)"
+const string TK_MANUAL = "Manual"
+const string LT_AUTO   = "Automáticos (5 s)"
+const string LT_CUSTOM = "Elegidos"
+const string TX_BA     = "Vendidos × Comprados"
+const string TX_VOL    = "Volumen de la fila"
+const string TX_DELTA  = "Delta de la fila"
+const string TX_NONE   = "Sin números"
+const string CM_VOL    = "Volumen (calor)"
+const string CM_DELTA  = "Delta (verde / rojo)"
+const string SZ_AUTO   = "Automático"
+const string SZ_TINY   = "Diminuto"
+const string SZ_SMALL  = "Pequeño"
+const string AF_TEXT   = "Texto"
+const string AF_JSON   = "JSON (webhook)"
+const string TH_DARK   = "Oscuro"
+const string TH_LIGHT  = "Claro"
+const string POS_TR    = "Arriba derecha"
+const string POS_TL    = "Arriba izquierda"
+const string POS_BR    = "Abajo derecha"
+const string POS_BL    = "Abajo izquierda"
+const int    MAX_ROWS  = 150
+
+// ═══════════════════════════════ INPUTS ════════════════════════════════════
+// 1 · Datos del footprint
+string tkMode   = input.string(TK_AUTO, "Tamaño de fila", options = [TK_AUTO, TK_MANUAL], group = G_FP, inline = "tk", tooltip = "Automático: NQ/MNQ 1 punto, ES/MES 0,25, YM/MYM 2 puntos y oro (GC/MGC/XAUUSD) 0,5 $ por fila en 2-5 min (la mitad en 1 min, el doble en 15 min). En otros símbolos se usan los ticks manuales. Lo cómodo de leer son 8-25 filas por vela.")
+int    tkManual = input.int(4, "Ticks", minval = 1, group = G_FP, inline = "tk")
+string ltfMode  = input.string(LT_AUTO, "Datos intrabar", options = [LT_AUTO, LT_CUSTOM], group = G_FP, inline = "lt", tooltip = "Velas pequeñas con las que se reconstruye el footprint. Automáticos: 5 s hasta gráficos de 5 min, 15 s hasta 15 min, 1 min hasta 1 h. Con 5 s el POC coincide con el real a ±1 fila el 78-89 % de las veces; con 15 s, el 62-81 %. Si tu plataforma tiene velas de 1 s, elige 1S para más precisión. Si no hay segundos para una vela, se usa 1 min.")
+string ltfIn    = input.timeframe("5S", "", group = G_FP, inline = "lt")
+float  imbPct   = input.float(300, "Imbalance (%)", minval = 100, step = 50, group = G_FP, tooltip = "300 % = las compras de una fila triplican las ventas de la fila de debajo (o al revés), en diagonal como en ATAS.")
+int    imbMin   = input.int(25, "Volumen mínimo de la fila para imbalance (%)", minval = 0, maxval = 200, group = G_FP, tooltip = "% del volumen medio por fila de la vela. Evita marcar como imbalance filas casi vacías.")
+int    stackMin = input.int(3, "Stack: imbalances seguidos ≥", minval = 2, maxval = 10, group = G_FP)
+
+// 2 · Footprint en el gráfico
+bool   fpOn     = input.bool(true, "Dibujar el footprint", group = G_VI, inline = "fo")
+int    fpBars   = input.int(12, "últimas velas", minval = 1, maxval = 60, group = G_VI, inline = "fo", tooltip = "TradingView/Alertsify permiten 500 cajas por indicador: con ~15 filas por vela caben unas 30 velas. Acerca el zoom para leer los números.")
+string txtMode  = input.string(TX_BA, "Números en cada fila", options = [TX_BA, TX_VOL, TX_DELTA, TX_NONE], group = G_VI)
+string colMode  = input.string(CM_VOL, "Color de fondo", options = [CM_VOL, CM_DELTA], group = G_VI, tooltip = "Volumen: mapa de calor (dato fiable). Delta: verde si compran más, rojo si venden más (dato estimado).")
+string txtSize  = input.string(SZ_AUTO, "Tamaño del texto", options = [SZ_AUTO, SZ_TINY, SZ_SMALL], group = G_VI)
+bool   pocOn    = input.bool(true, "POC de cada vela (borde)", group = G_VI)
+bool   imbOn    = input.bool(true, "Imbalances (texto de color)", group = G_VI)
+bool   stackOn  = input.bool(true, "Stacks (barra lateral)", group = G_VI)
+bool   sumOn    = input.bool(true, "Delta y volumen debajo de cada vela", group = G_VI)
+float  fpWidth  = input.float(0.9, "Ancho del footprint (× vela)", minval = 0.3, maxval = 1.0, step = 0.05, group = G_VI)
+
+// 3 · Señal AGOTAMIENTO (valores probados)
+bool   exhOn     = input.bool(true, "Mostrar señal AGOTAMIENTO", group = G_SG, tooltip = "Clímax de volumen agresivo (≥ 2× la media, delta ≥ 20 %) que cierra en el extremo y barre el máximo/mínimo de 10 velas: se opera EN CONTRA del clímax. Probada en BTC/ETH (5 min, jul-oct 2026): positiva los 4 meses, 42-46 % de acierto a 2R. No probada en NQ.")
+float  exhVolMin = input.float(2.0, "Vol ≥ ×", minval = 1, step = 0.1, group = G_SG, inline = "ex")
+int    exhDltMin = input.int(20, "|Δ| ≥ %", minval = 1, maxval = 100, group = G_SG, inline = "ex")
+int    exhClose  = input.int(70, "Cierre en el extremo ≥ %", minval = 50, maxval = 100, group = G_SG, inline = "ex2")
+int    exhLook   = input.int(10, "Barre el máx./mín. de (velas)", minval = 2, group = G_SG, inline = "ex2")
+float  slBuf     = input.float(0.05, "Margen del stop (× ATR)", minval = 0, step = 0.05, group = G_SG, inline = "rk")
+float  minRisk   = input.float(0.20, "Riesgo mín.", minval = 0.05, step = 0.05, group = G_SG, inline = "rk")
+float  maxRisk   = input.float(0.60, "máx. (× ATR)", minval = 0.1, step = 0.05, group = G_SG, inline = "rk")
+float  tp1R      = input.float(1.0, "TP1 (R)", minval = 0.1, step = 0.1, group = G_SG, inline = "tp")
+float  tp2R      = input.float(2.0, "TP2 (R)", minval = 0.1, step = 0.1, group = G_SG, inline = "tp")
+int    cooldown  = input.int(3, "Velas entre señales del mismo lado", minval = 0, group = G_SG)
+int    volLen    = input.int(20, "Media de volumen (velas)", minval = 5, group = G_SG)
+
+// 4 · Estilo y panel
+color  buyCol   = input.color(#26a69a, "Compras", group = G_UI, inline = "c")
+color  sellCol  = input.color(#ef5350, "Ventas", group = G_UI, inline = "c")
+color  pocCol   = input.color(#f5c542, "POC", group = G_UI, inline = "c")
+color  heatLo   = input.color(#3d4f7c, "Calor: poco", group = G_UI, inline = "h")
+color  heatHi   = input.color(#e0913a, "mucho", group = G_UI, inline = "h")
+string uiTheme  = input.string(TH_DARK, "Fondo del gráfico", options = [TH_DARK, TH_LIGHT], group = G_UI)
+bool   panelOn  = input.bool(true, "Panel", group = G_UI, inline = "pn")
+string panelPos = input.string(POS_TR, "", options = [POS_TR, POS_TL, POS_BR, POS_BL], group = G_UI, inline = "pn")
+
+// 5 · Resultados
+bool   statsOn   = input.bool(true, "Medir la señal AGOTAMIENTO", group = G_ST, inline = "so", tooltip = "Para cada señal mira, con las velas intrabar, si toca antes TP1/TP2 o el stop. Stop y TP en la misma vela intrabar = pérdida. No incluye comisiones.")
+string statsPos  = input.string(POS_BR, "", options = [POS_TR, POS_TL, POS_BR, POS_BL], group = G_ST, inline = "so")
+int    statsBars = input.int(48, "Plazo máximo (velas)", minval = 5, maxval = 500, group = G_ST)
+
+// 6 · Alertas
+string alFmt = input.string(AF_TEXT, "Formato del mensaje", options = [AF_TEXT, AF_JSON], group = G_AL)
+
+// ═════════════════════════════ PALETA Y AYUDAS ═════════════════════════════
+bool  isDark = uiTheme == TH_DARK
+color C_NONE = color.new(#000000, 100)
+color C_TEXT = isDark ? #e6e8ee : #131722
+color C_SUB  = isDark ? #8a8fa0 : #6a6d78
+color C_CARD = isDark ? color.new(#131722, 6) : color.new(#ffffff, 6)
+color C_HEAD = isDark ? #1e222d : #eef0f4
+color C_GRID = isDark ? #2a2e39 : #d6d9e0
+color C_OK   = #26a69a
+color C_MID  = #f5b83d
+color C_BAD  = #ef5350
+
+f_pos(string s) => s == POS_TR ? position.top_right : s == POS_TL ? position.top_left : s == POS_BR ? position.bottom_right : position.bottom_left
+f_px(float p)   => na(p) ? "—" : str.tostring(p, format.mintick)
+f_vol(float v)  => na(v) ? "—" : math.abs(v) >= 1000000 ? str.tostring(v / 1000000, "#.#") + "M" : math.abs(v) >= 10000 ? str.tostring(v / 1000, "#") + "K" : math.abs(v) >= 1000 ? str.tostring(v / 1000, "#.#") + "K" : str.tostring(v, "#")
+f_dv(float v)   => na(v) ? "—" : (v > 0 ? "+" : "") + f_vol(v)
+f_pct(float x)  => na(x) ? "—" : (x > 0 ? "+" : "") + str.tostring(math.round(x * 100)) + " %"
+f_x(float x)    => na(x) ? "—" : str.tostring(x, "#.#") + "×"
+f_num(float x)  => str.tostring(x, format.mintick)
+f_tsize(string s) => s == SZ_TINY ? size.tiny : s == SZ_SMALL ? size.small : size.auto
+
+// ═════════════════════════════ FOOTPRINT ═══════════════════════════════════
+string ROOT   = syminfo.root
+int    TF_SEC = timeframe.in_seconds()
+float  tfMult = TF_SEC <= 60 ? 0.5 : TF_SEC <= 300 ? 1.0 : TF_SEC <= 900 ? 2.0 : TF_SEC <= 3600 ? 4.0 : 10.0
+float  rowPts = ROOT == "NQ" or ROOT == "MNQ" ? 1.0 : ROOT == "ES" or ROOT == "MES" ? 0.25 : ROOT == "YM" or ROOT == "MYM" ? 2.0 : ROOT == "GC" or ROOT == "MGC" or ROOT == "XAUUSD" ? 0.5 : na
+int    autoTk = na(rowPts) ? tkManual : math.max(1, math.round(rowPts * tfMult / syminfo.mintick))
+int    tkRow  = tkMode == TK_AUTO ? autoTk : tkManual
+
+string ltfAuto = TF_SEC <= 300 ? "5S" : TF_SEC <= 900 ? "15S" : TF_SEC <= 3600 ? "1" : TF_SEC <= 14400 ? "5" : "15"
+string ltfMain = ltfMode == LT_AUTO ? ltfAuto : ltfIn
+string ltfBack = TF_SEC <= 900 ? "1" : TF_SEC <= 3600 ? "5" : TF_SEC <= 14400 ? "15" : "60"
+[aH, aL, aO, aC, aV] = request.security_lower_tf(syminfo.tickerid, ltfMain, [high, low, open, close, volume], ignore_invalid_timeframe = true)
+[bH, bL, bO, bC, bV] = request.security_lower_tf(syminfo.tickerid, ltfBack, [high, low, open, close, volume], ignore_invalid_timeframe = true)
+bool useA = na(aC) ? false : array.size(aC) > 0
+bool useB = useA ? false : na(bC) ? false : array.size(bC) > 0
+array<float> iH = useA ? aH : bH
+array<float> iL = useA ? aL : bL
+array<float> iO = useA ? aO : bO
+array<float> iC = useA ? aC : bC
+array<float> iV = useA ? aV : bV
+string ltfUsed = useA ? ltfMain : useB ? ltfBack : ""
+bool   hasFp   = useA or useB ? array.sum(iV) > 0 : false
+
+// Filas de la vela
+array<float> rBuy  = array.new<float>()
+array<float> rSell = array.new<float>()
+array<bool>  rImbB = array.new<bool>()
+array<bool>  rImbS = array.new<bool>()
+float step    = tkRow * syminfo.mintick
+float gBase   = na
+int   nRows   = 0
+float fpVol   = na
+float fpDelta = na
+int   pocIdx  = -1
+float pocPx   = na
+float pocVol  = 0.0
+float maxAbsD = 0.0
+int   buyImb  = 0
+int   sellImb = 0
+int   buyRun  = 0
+int   sellRun = 0
+float bStkLo  = na
+float bStkHi  = na
+float sStkLo  = na
+float sStkHi  = na
+float loPx    = na      // fila con más ventas agresivas en el tercio bajo
+float hiPx    = na      // fila con más compras agresivas en el tercio alto
+
+if hasFp
+    float lo = array.min(iL)
+    float hi = array.max(iH)
+    int   n0 = int(math.ceil((hi - lo) / step)) + 1
+    if n0 > MAX_ROWS
+        step := step * math.ceil(n0 / float(MAX_ROWS))
+    gBase := math.floor(lo / step + 0.000001) * step
+    nRows := math.max(1, int(math.ceil((hi - gBase) / step - 0.000001)))
+    rBuy  := array.new<float>(nRows, 0.0)
+    rSell := array.new<float>(nRows, 0.0)
+    rImbB := array.new<bool>(nRows, false)
+    rImbS := array.new<bool>(nRows, false)
+    // Cada vela intrabar reparte su volumen entre las filas que cubre: compra si
+    // cierra arriba, venta si cierra abajo; doji: decide el cierre anterior.
+    float prevC = na
+    for k = 0 to array.size(iC) - 1
+        float h  = array.get(iH, k)
+        float l  = array.get(iL, k)
+        float o  = array.get(iO, k)
+        float c  = array.get(iC, k)
+        float v  = nz(array.get(iV, k))
+        float vb = c > o ? v : c < o ? 0.0 : na(prevC) ? v / 2 : c > prevC ? v : c < prevC ? 0.0 : v / 2
+        float vs = v - vb
+        prevC := c
+        int   r0 = math.max(0, math.min(nRows - 1, int(math.floor((l - gBase) / step))))
+        int   r1 = math.max(0, math.min(nRows - 1, int(math.floor((h - gBase) / step))))
+        float rg = h - l
+        for r = r0 to r1
+            float rowLo = gBase + r * step
+            float share = rg > 0 ? math.max(math.min(h, rowLo + step) - math.max(l, rowLo), 0) / rg : 1.0 / (r1 - r0 + 1)
+            array.set(rBuy, r, array.get(rBuy, r) + vb * share)
+            array.set(rSell, r, array.get(rSell, r) + vs * share)
+    float sumB = array.sum(rBuy)
+    float sumS = array.sum(rSell)
+    fpVol   := sumB + sumS
+    fpDelta := sumB - sumS
+    // Lectura de filas (índice 0 = la más baja)
+    float ratio  = imbPct / 100.0
+    float minVol = fpVol / nRows * imbMin / 100.0
+    int   ext    = math.max(1, math.round(nRows / 3.0))
+    int   runB   = 0
+    int   runS   = 0
+    float runBLo = na
+    float runSLo = na
+    float loMax  = -1.0
+    float hiMax  = -1.0
+    for i = 0 to nRows - 1
+        float dn = gBase + i * step
+        float up = dn + step
+        float b  = array.get(rBuy, i)
+        float s  = array.get(rSell, i)
+        if b + s > pocVol
+            pocVol := b + s
+            pocIdx := i
+            pocPx  := (up + dn) / 2
+        maxAbsD := math.max(maxAbsD, math.abs(b - s))
+        // Imbalance en diagonal (como ATAS): compras de la fila contra ventas de la de debajo
+        float sBelow = i > 0 ? array.get(rSell, i - 1) : na
+        float bAbove = i < nRows - 1 ? array.get(rBuy, i + 1) : na
+        bool  bImb   = not na(sBelow) and b > 0 and b >= minVol and b >= ratio * sBelow
+        bool  sImb   = not na(bAbove) and s > 0 and s >= minVol and s >= ratio * bAbove
+        array.set(rImbB, i, bImb)
+        array.set(rImbS, i, sImb)
+        if bImb
+            buyImb += 1
+            runBLo := runB == 0 ? dn : runBLo
+            runB   += 1
+            if runB > buyRun
+                buyRun := runB
+                bStkLo := runBLo
+                bStkHi := up
+        else
+            runB := 0
+        if sImb
+            sellImb += 1
+            runSLo := runS == 0 ? dn : runSLo
+            runS   += 1
+            if runS >= sellRun
+                sellRun := runS
+                sStkLo  := runSLo
+                sStkHi  := up
+        else
+            runS := 0
+        if i < ext and s > loMax
+            loMax := s
+            loPx  := (up + dn) / 2
+        if i >= nRows - ext and b > hiMax
+            hiMax := b
+            hiPx  := (up + dn) / 2
+
+// ═════════════════════════════ CONTEXTO ════════════════════════════════════
+float atr      = ta.atr(14)
+float avgVol   = ta.sma(fpVol, volLen)[1]
+float volRel   = hasFp and avgVol > 0 ? fpVol / avgVol : na
+float rng      = high - low
+float closePos = rng > 0 ? (close - low) / rng : 0.5
+float dltPct   = hasFp and fpVol > 0 ? fpDelta / fpVol : na
+float exhHigh  = ta.highest(high, exhLook)[1]
+float exhLow   = ta.lowest(low, exhLook)[1]
+
+var float cvd = 0.0
+if timeframe.change("1D")
+    cvd := 0.0
+if hasFp
+    cvd := cvd + fpDelta
+
+// ═════════════════════════════ FOOTPRINT EN EL GRÁFICO ═════════════════════
+// Solo las últimas `fpBars` velas (límite de 500 cajas por indicador).
+var array<box>   fpBoxes = array.new<box>()
+var array<int>   fpBoxBi = array.new<int>()
+var array<line>  fpLines = array.new<line>()
+var array<int>   fpLineBi = array.new<int>()
+var array<label> fpLbls  = array.new<label>()
+var array<int>   fpLblBi = array.new<int>()
+
+bool drawFp = fpOn and hasFp and bar_index > last_bar_index - fpBars
+if drawFp
+    int   halfMs = int(TF_SEC * 1000 * fpWidth / 2)
+    int   xL     = time - halfMs
+    int   xR     = time + halfMs
+    string tsz   = f_tsize(txtSize)
+    for i = 0 to nRows - 1
+        float b   = array.get(rBuy, i)
+        float s   = array.get(rSell, i)
+        float tot = b + s
+        if tot > 0
+            float dn  = gBase + i * step
+            float d   = b - s
+            color bg  = colMode == CM_VOL ? color.from_gradient(tot, 0, pocVol, color.new(heatLo, 85), color.new(heatHi, 45)) : d >= 0 ? color.new(buyCol, 88 - math.round(40 * d / math.max(maxAbsD, 1e-10))) : color.new(sellCol, 88 - math.round(40 * math.abs(d) / math.max(maxAbsD, 1e-10)))
+            bool  isPoc = pocOn and i == pocIdx
+            bool  imbB  = imbOn and array.get(rImbB, i)
+            bool  imbS  = imbOn and array.get(rImbS, i)
+            color tc    = imbB and not imbS ? buyCol : imbS and not imbB ? sellCol : imbB and imbS ? pocCol : C_TEXT
+            string tx   = txtMode == TX_BA ? f_vol(s) + " × " + f_vol(b) : txtMode == TX_VOL ? f_vol(tot) : txtMode == TX_DELTA ? f_dv(d) : ""
+            array.push(fpBoxes, box.new(xL, dn + step, xR, dn, xloc = xloc.bar_time, border_color = isPoc ? pocCol : color.new(C_GRID, 40), border_width = isPoc ? 2 : 1, bgcolor = bg, text = tx, text_size = tsz, text_color = tc, text_halign = text.align_center, text_valign = text.align_center))
+            array.push(fpBoxBi, bar_index)
+    // Stacks: barra a la derecha del footprint
+    if stackOn and buyRun >= stackMin
+        array.push(fpLines, line.new(xR, bStkLo, xR, bStkHi, xloc = xloc.bar_time, color = buyCol, width = 4))
+        array.push(fpLineBi, bar_index)
+    if stackOn and sellRun >= stackMin
+        array.push(fpLines, line.new(xL, sStkLo, xL, sStkHi, xloc = xloc.bar_time, color = sellCol, width = 4))
+        array.push(fpLineBi, bar_index)
+    // Delta y volumen de la vela
+    if sumOn
+        array.push(fpLbls, label.new(time, low, "Δ " + f_dv(fpDelta) + "\nV " + f_vol(fpVol), xloc = xloc.bar_time, yloc = yloc.belowbar, style = label.style_label_up, color = C_NONE, textcolor = fpDelta >= 0 ? buyCol : sellCol, size = size.small, tooltip = "Delta " + f_dv(fpDelta) + " (" + f_pct(dltPct) + ") · volumen " + f_vol(fpVol) + " (" + f_x(volRel) + " la media) · CVD del día " + f_dv(cvd)))
+        array.push(fpLblBi, bar_index)
+
+// Limpieza: fuera las velas que ya no están entre las últimas `fpBars`
+// y, si se pasa del límite de cajas, las más antiguas.
+int  keepFrom = bar_index - fpBars + 1
+bool moreB    = array.size(fpBoxes) > 0
+while moreB
+    if array.get(fpBoxBi, 0) < keepFrom or array.size(fpBoxes) > 480
+        box.delete(array.shift(fpBoxes))
+        array.shift(fpBoxBi)
+        moreB := array.size(fpBoxes) > 0
+    else
+        moreB := false
+bool moreL = array.size(fpLines) > 0
+while moreL
+    if array.get(fpLineBi, 0) < keepFrom
+        line.delete(array.shift(fpLines))
+        array.shift(fpLineBi)
+        moreL := array.size(fpLines) > 0
+    else
+        moreL := false
+bool moreT = array.size(fpLbls) > 0
+while moreT
+    if array.get(fpLblBi, 0) < keepFrom
+        label.delete(array.shift(fpLbls))
+        array.shift(fpLblBi)
+        moreT := array.size(fpLbls) > 0
+    else
+        moreT := false
+
+// ═════════════════════════════ SEÑAL AGOTAMIENTO ═══════════════════════════
+// Clímax comprador en máximos -> VENTA · clímax vendedor en mínimos -> COMPRA
+bool base    = hasFp and nRows >= 3 and fpVol > 0 and not na(volRel) and not na(atr)
+bool exhSell = exhOn and base and volRel >= exhVolMin and dltPct >= exhDltMin / 100.0 and closePos >= exhClose / 100.0 and high >= exhHigh
+bool exhBuy  = exhOn and base and volRel >= exhVolMin and dltPct <= -exhDltMin / 100.0 and closePos <= 1 - exhClose / 100.0 and low <= exhLow
+int  side    = exhBuy ? 1 : exhSell ? -1 : 0
+float entry  = close
+float sl     = side == 1 ? math.min(low - slBuf * atr, close - minRisk * atr) : math.max(high + slBuf * atr, close + minRisk * atr)
+float risk   = math.abs(entry - sl)
+float tp1    = entry + side * tp1R * risk
+float tp2    = entry + side * tp2R * risk
+var int lastBuyBar  = na
+var int lastSellBar = na
+bool coolOk = side == 1 ? (na(lastBuyBar) or bar_index - lastBuyBar > cooldown) : side == -1 ? (na(lastSellBar) or bar_index - lastSellBar > cooldown) : false
+bool signal = side != 0 and barstate.isconfirmed and risk <= maxRisk * atr and coolOk
+
+// Seguimiento de resultados (velas intrabar: TP antes que stop = acierto)
+var array<int>   tsSide = array.new<int>()
+var array<int>   tsBar  = array.new<int>()
+var array<float> tsSl   = array.new<float>()
+var array<float> tsT1   = array.new<float>()
+var array<float> tsT2   = array.new<float>()
+var array<int>   tsR1   = array.new<int>()
+var array<int>   tsR2   = array.new<int>()
+var int stN1 = 0
+var int stW1 = 0
+var int stN2 = 0
+var int stW2 = 0
+bool statIntra = useA or useB
+int  statSubs  = statIntra ? array.size(iH) : 1
+
+if barstate.isconfirmed and array.size(tsSide) > 0
+    for i = array.size(tsSide) - 1 to 0
+        if bar_index > array.get(tsBar, i)
+            int   sd   = array.get(tsSide, i)
+            float sl0  = array.get(tsSl, i)
+            float t1   = array.get(tsT1, i)
+            float t2   = array.get(tsT2, i)
+            int   res1 = array.get(tsR1, i)
+            int   res2 = array.get(tsR2, i)
+            for k = 0 to statSubs - 1
+                float hh      = statIntra ? array.get(iH, k) : high
+                float ll      = statIntra ? array.get(iL, k) : low
+                bool  stopHit = sd == 1 ? ll <= sl0 : hh >= sl0
+                bool  hit1    = sd == 1 ? hh >= t1 : ll <= t1
+                bool  hit2    = sd == 1 ? hh >= t2 : ll <= t2
+                if res1 == 0
+                    res1 := stopHit ? -1 : hit1 ? 1 : 0
+                if res2 == 0
+                    res2 := stopHit ? -1 : hit2 ? 1 : 0
+            array.set(tsR1, i, res1)
+            array.set(tsR2, i, res2)
+            bool expired = bar_index - array.get(tsBar, i) >= statsBars
+            if (res1 != 0 and res2 != 0) or expired
+                if res1 != 0
+                    stN1 += 1
+                    stW1 += res1 == 1 ? 1 : 0
+                if res2 != 0
+                    stN2 += 1
+                    stW2 += res2 == 1 ? 1 : 0
+                array.remove(tsSide, i)
+                array.remove(tsBar, i)
+                array.remove(tsSl, i)
+                array.remove(tsT1, i)
+                array.remove(tsT2, i)
+                array.remove(tsR1, i)
+                array.remove(tsR2, i)
+
+var array<line>  lvLines  = array.new<line>()
+var array<label> lvLabels = array.new<label>()
+var int   lsSide  = 0
+var int   lsBar   = na
+var float lsEntry = na
+var float lsSl    = na
+var float lsTp2   = na
+
+if signal
+    if side == 1
+        lastBuyBar := bar_index
+    else
+        lastSellBar := bar_index
+    color  c   = side == 1 ? buyCol : sellCol
+    float  bp  = side == 1 ? loPx : hiPx
+    string why = side == -1 ? "Clímax comprador: volumen " + f_x(volRel) + " la media, delta " + f_pct(dltPct) + ", cierre arriba en máximos de " + str.tostring(exhLook) + " velas. Los compradores agresivos suelen quedar atrapados." : "Clímax vendedor: volumen " + f_x(volRel) + " la media, delta " + f_pct(dltPct) + ", cierre abajo en mínimos de " + str.tostring(exhLook) + " velas. Los vendedores agresivos suelen quedar atrapados."
+    string tt  = (side == 1 ? "▲ COMPRA" : "▼ VENTA") + " · AGOTAMIENTO\n" + why + "\n\nEntrada " + f_px(entry) + " · Stop " + f_px(sl) + " (" + str.tostring(risk / atr, "#.##") + " ATR)\nTP1 " + f_px(tp1) + " · TP2 " + f_px(tp2)
+    label.new(bar_index, side == 1 ? low : high, (side == 1 ? "▲ COMPRA" : "▼ VENTA") + "\nAGOTAMIENTO", yloc = side == 1 ? yloc.belowbar : yloc.abovebar, style = side == 1 ? label.style_label_up : label.style_label_down, color = color.new(c, 5), textcolor = color.white, size = size.small, tooltip = tt)
+    if not na(bp)
+        label.new(bar_index, bp, "", style = label.style_circle, color = color.new(c, 35), textcolor = C_NONE, size = size.normal, tooltip = tt)
+    while array.size(lvLines) > 0
+        line.delete(array.pop(lvLines))
+    while array.size(lvLabels) > 0
+        label.delete(array.pop(lvLabels))
+    int x2 = bar_index + 15
+    array.push(lvLines, line.new(bar_index, entry, x2, entry, color = c, width = 2))
+    array.push(lvLines, line.new(bar_index, sl, x2, sl, color = pocCol, style = line.style_dashed))
+    array.push(lvLines, line.new(bar_index, tp1, x2, tp1, color = color.new(c, 30), style = line.style_dotted))
+    array.push(lvLines, line.new(bar_index, tp2, x2, tp2, color = color.new(c, 30), style = line.style_dotted))
+    array.push(lvLabels, label.new(x2, entry, "Entrada " + f_px(entry), style = label.style_label_left, color = C_NONE, textcolor = c, size = size.small))
+    array.push(lvLabels, label.new(x2, sl, "SL " + f_px(sl), style = label.style_label_left, color = C_NONE, textcolor = pocCol, size = size.small))
+    array.push(lvLabels, label.new(x2, tp1, "TP1 " + f_px(tp1), style = label.style_label_left, color = C_NONE, textcolor = c, size = size.small))
+    array.push(lvLabels, label.new(x2, tp2, "TP2 " + f_px(tp2), style = label.style_label_left, color = C_NONE, textcolor = c, size = size.small))
+    if statsOn
+        array.push(tsSide, side)
+        array.push(tsBar, bar_index)
+        array.push(tsSl, sl)
+        array.push(tsT1, tp1)
+        array.push(tsT2, tp2)
+        array.push(tsR1, 0)
+        array.push(tsR2, 0)
+    lsSide  := side
+    lsBar   := bar_index
+    lsEntry := entry
+    lsSl    := sl
+    lsTp2   := tp2
+    string msg = ""
+    if alFmt == AF_JSON
+        msg := '{"ticker":"' + syminfo.tickerid + '","tf":"' + timeframe.period + '","side":"' + (side == 1 ? "buy" : "sell") + '","type":"agotamiento","entry":' + f_num(entry) + ',"sl":' + f_num(sl) + ',"tp1":' + f_num(tp1) + ',"tp2":' + f_num(tp2) + ',"delta":' + str.tostring(math.round(fpDelta)) + ',"vol_rel":' + str.tostring(volRel, "#.##") + '}'
+    else
+        msg := (side == 1 ? "🟢 COMPRA" : "🔴 VENTA") + " · AGOTAMIENTO · " + syminfo.ticker + " " + timeframe.period
+        msg := msg + "\nVol " + f_x(volRel) + " la media · Δ " + f_dv(fpDelta) + " (" + f_pct(dltPct) + ")"
+        msg := msg + "\nEntrada " + f_px(entry) + " · SL " + f_px(sl) + " · TP1 " + f_px(tp1) + " · TP2 " + f_px(tp2)
+    alert(msg, alert.freq_once_per_bar_close)
+
+// ═════════════════════════════ PANEL ═══════════════════════════════════════
+var table pnl = table.new(f_pos(panelPos), 2, 10, bgcolor = C_CARD, frame_color = C_GRID, frame_width = 1, border_color = C_GRID, border_width = 1)
+
+f_row(int r, string k, string v, color vc) =>
+    table.cell(pnl, 0, r, k, text_color = C_SUB, text_size = size.small, text_halign = text.align_left)
+    table.cell(pnl, 1, r, v, text_color = vc, text_size = size.small, text_halign = text.align_right)
+
+if panelOn and barstate.isfirst
+    table.merge_cells(pnl, 0, 0, 1, 0)
+    table.merge_cells(pnl, 0, 9, 1, 9)
+
+if panelOn and barstate.islast
+    table.cell(pnl, 0, 0, "CH Order Flow  ·  by Sanchez  ·  " + timeframe.period, text_color = C_TEXT, bgcolor = C_HEAD, text_size = size.small, text_halign = text.align_center)
+    f_row(1, "Volumen", f_vol(fpVol) + "  (" + f_x(volRel) + " la media)", nz(volRel) >= exhVolMin ? pocCol : C_TEXT)
+    f_row(2, "Delta", f_dv(fpDelta) + "  (" + f_pct(dltPct) + ")", nz(fpDelta) >= 0 ? buyCol : sellCol)
+    f_row(3, "CVD del día", f_dv(cvd), cvd >= 0 ? buyCol : sellCol)
+    f_row(4, "POC de la vela", f_px(pocPx), pocCol)
+    f_row(5, "Imbalances", "▲ " + str.tostring(buyImb) + " · ▼ " + str.tostring(sellImb), C_TEXT)
+    f_row(6, "Stack", buyRun >= stackMin ? "▲ " + str.tostring(buyRun) + " filas" : sellRun >= stackMin ? "▼ " + str.tostring(sellRun) + " filas" : "—", buyRun >= stackMin ? buyCol : sellRun >= stackMin ? sellCol : C_SUB)
+    f_row(7, "Última señal", lsSide == 0 ? "—" : (lsSide == 1 ? "▲ " : "▼ ") + f_px(lsEntry) + " · SL " + f_px(lsSl) + " · TP2 " + f_px(lsTp2), lsSide == 1 ? buyCol : lsSide == -1 ? sellCol : C_SUB)
+    f_row(8, "Datos", hasFp ? str.tostring(nRows) + " filas · " + str.tostring(math.round(step / syminfo.mintick)) + " ticks · velas de " + ltfUsed + (useB ? " (sin segundos)" : "") : "✖ sin datos intrabar", hasFp ? C_TEXT : C_BAD)
+    table.cell(pnl, 0, 9, "Volumen y POC por fila: fiables · reparto compra/venta por fila: estimado", text_color = C_SUB, text_size = size.tiny, text_halign = text.align_center)
+
+// ═════════════════════════════ TABLA DE RESULTADOS ═════════════════════════
+var table stTbl = table.new(f_pos(statsPos), 4, 4, bgcolor = C_CARD, frame_color = C_GRID, frame_width = 1, border_color = C_GRID, border_width = 1)
+
+if statsOn and exhOn and barstate.isfirst
+    table.merge_cells(stTbl, 0, 0, 3, 0)
+    table.merge_cells(stTbl, 0, 3, 3, 3)
+
+if statsOn and exhOn and barstate.islast
+    float p1  = stN1 > 0 ? stW1 * 1.0 / stN1 : na
+    float p2  = stN2 > 0 ? stW2 * 1.0 / stN2 : na
+    float e2  = stN2 > 0 ? (stW2 * (tp2R + 1) - stN2) * 1.0 / stN2 : na
+    bool  few = stN2 < 30
+    table.cell(stTbl, 0, 0, "AGOTAMIENTO en este gráfico  ·  " + syminfo.ticker + " " + timeframe.period, text_color = C_TEXT, bgcolor = C_HEAD, text_size = size.small, text_halign = text.align_center)
+    table.cell(stTbl, 0, 1, "señales", text_color = C_SUB, text_size = size.tiny)
+    table.cell(stTbl, 1, 1, "llegan a " + str.tostring(tp1R) + "R", text_color = C_SUB, text_size = size.tiny)
+    table.cell(stTbl, 2, 1, "llegan a " + str.tostring(tp2R) + "R", text_color = C_SUB, text_size = size.tiny)
+    table.cell(stTbl, 3, 1, "media a " + str.tostring(tp2R) + "R", text_color = C_SUB, text_size = size.tiny)
+    table.cell(stTbl, 0, 2, str.tostring(stN2), text_color = C_TEXT, text_size = size.small)
+    table.cell(stTbl, 1, 2, na(p1) ? "—" : str.tostring(math.round(p1 * 100)) + " %", text_color = few ? C_SUB : p1 >= 1.0 / (tp1R + 1) ? C_OK : C_BAD, text_size = size.small)
+    table.cell(stTbl, 2, 2, na(p2) ? "—" : str.tostring(math.round(p2 * 100)) + " %", text_color = few ? C_SUB : p2 >= 1.0 / (tp2R + 1) ? C_OK : C_BAD, text_size = size.small)
+    table.cell(stTbl, 3, 2, na(e2) ? "—" : (e2 > 0 ? "+" : "") + str.tostring(e2, "#.##") + " R", text_color = few ? C_SUB : e2 > 0 ? C_OK : C_BAD, text_size = size.small)
+    table.cell(stTbl, 0, 3, "Sin comisiones · resuelto con velas de " + (statIntra ? ltfUsed : timeframe.period) + " · gris = menos de 30", text_color = C_SUB, text_size = size.tiny, text_halign = text.align_left)
+
+// ═════════════════════════════ DATOS Y ALERTAS FIJAS ═══════════════════════
+plot(fpDelta, "Δ vela", display = display.data_window)
+plot(fpVol, "Volumen", display = display.data_window)
+plot(cvd, "CVD del día", display = display.data_window)
+plot(pocPx, "POC de la vela", display = display.data_window)
+alertcondition(signal and side == 1, "Order Flow · COMPRA (agotamiento)", "🟢 COMPRA · agotamiento · {{ticker}} {{interval}} · precio {{close}}")
+alertcondition(signal and side == -1, "Order Flow · VENTA (agotamiento)", "🔴 VENTA · agotamiento · {{ticker}} {{interval}} · precio {{close}}")
+alertcondition(hasFp and buyRun >= stackMin and barstate.isconfirmed, "Stack comprador", "Stack comprador de imbalances · {{ticker}} {{interval}} · {{close}}")
+alertcondition(hasFp and sellRun >= stackMin and barstate.isconfirmed, "Stack vendedor", "Stack vendedor de imbalances · {{ticker}} {{interval}} · {{close}}")
