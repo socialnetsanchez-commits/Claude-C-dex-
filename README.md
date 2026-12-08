@@ -4,6 +4,7 @@
 |---|---|
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
+| [`SD_MTF_Zonas_Oferta_Demanda.pine`](SD_MTF_Zonas_Oferta_Demanda.pine) | Zonas de oferta/demanda con filtro MTF (SD MTF). Misma lógica que el original, con opciones de estilo y alertas `alert()` con mensaje editable para Alertsify (variables `{{entry}}`, `{{stop}}`, `{{tp}}`, `{{qty}}`...). |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 

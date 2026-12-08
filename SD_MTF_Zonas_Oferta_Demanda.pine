@@ -1,0 +1,331 @@
+//@version=6
+indicator("Zonas Oferta/Demanda MTF (experimental)", shorttitle="SD MTF", overlay=true, max_boxes_count=80, max_labels_count=150)
+
+// Zonas heurísticas: última vela contraria antes de una ruptura confirmada
+// de estructura con desplazamiento. No representan órdenes reales del libro.
+// Esta versión solo añade opciones visuales y de alertas: la detección de zonas,
+// la estructura, los filtros y las señales son idénticos a la versión original.
+
+string GROUP_ZONES = "Zonas y estructura"
+string GROUP_FILTERS = "Filtros de señal"
+string GROUP_VIEW = "Visualización"
+string GROUP_ZSTYLE = "Estilo de zonas"
+string GROUP_LABELS = "Estilo de etiquetas"
+string GROUP_PANEL = "Panel"
+string GROUP_ALERTS = "Alertas para Alertsify / webhook"
+
+int pivotLen = input.int(4, "Barras para swing confirmado", minval=2, maxval=20, group=GROUP_ZONES)
+int searchBars = input.int(12, "Buscar vela de origen (barras)", minval=2, maxval=50, group=GROUP_ZONES)
+int zonesToKeep = input.int(4, "Zonas por lado", minval=1, maxval=10, group=GROUP_ZONES)
+float minImpulseATR = input.float(0.8, "Desplazamiento mínimo (ATR)", minval=0.1, maxval=5.0, step=0.1, group=GROUP_ZONES)
+int atrLen = input.int(14, "Periodo ATR", minval=2, group=GROUP_ZONES)
+
+string tfFast = input.timeframe("60", "Marco superior 1", group=GROUP_FILTERS)
+string tfSlow = input.timeframe("240", "Marco superior 2", group=GROUP_FILTERS)
+int trendEmaLen = input.int(50, "EMA para sesgo MTF", minval=2, group=GROUP_FILTERS)
+int localEmaLen = input.int(20, "EMA de filtro local", minval=2, group=GROUP_FILTERS)
+int minScore = input.int(3, "Puntuación mínima (de 4)", minval=1, maxval=4, group=GROUP_FILTERS)
+
+bool showLocalEma = input.bool(false, "Mostrar EMA local", group=GROUP_VIEW)
+color localEmaColor = input.color(color.orange, "Color", inline="ema", group=GROUP_VIEW)
+int localEmaWidth = input.int(1, "Grosor", minval=1, maxval=4, inline="ema", group=GROUP_VIEW)
+bool showPanel = input.bool(true, "Mostrar panel MTF", group=GROUP_VIEW)
+bool showStructure = input.bool(true, "Etiquetas BOS / CHoCH", group=GROUP_VIEW)
+bool showBos = input.bool(true, "BOS", inline="struct", group=GROUP_VIEW)
+bool showChoch = input.bool(true, "CHoCH", inline="struct", group=GROUP_VIEW)
+bool showSignals = input.bool(true, "Etiquetas COMPRA / VENTA", group=GROUP_VIEW, tooltip="Solo oculta las etiquetas. Las alertas siguen funcionando.")
+
+// Estilo de zonas (los valores por defecto reproducen el aspecto original)
+color demandColor = input.color(color.teal, "Demanda", inline="zcol", group=GROUP_ZSTYLE)
+color supplyColor = input.color(color.red, "Oferta", inline="zcol", group=GROUP_ZSTYLE)
+int zoneFillTransp = input.int(84, "Transparencia del relleno", minval=0, maxval=100, group=GROUP_ZSTYLE)
+int usedFillTransp = input.int(92, "Transparencia si ya dio señal", minval=0, maxval=100, group=GROUP_ZSTYLE)
+int zoneBorderTransp = input.int(20, "Transparencia del borde", minval=0, maxval=100, group=GROUP_ZSTYLE)
+int zoneBorderWidth = input.int(1, "Grosor del borde", minval=0, maxval=5, group=GROUP_ZSTYLE)
+string zoneBorderStyleIn = input.string("Sólido", "Estilo del borde", options=["Sólido", "Discontinuo", "Punteado"], group=GROUP_ZSTYLE)
+bool showZoneText = input.bool(true, "Mostrar texto en las zonas", group=GROUP_ZSTYLE)
+string demandText = input.string("DEMANDA", "Texto demanda", group=GROUP_ZSTYLE)
+string supplyText = input.string("OFERTA", "Texto oferta", group=GROUP_ZSTYLE)
+string usedText = input.string("retesteada", "Texto cuando ya dio señal", group=GROUP_ZSTYLE, tooltip="Se añade como 'DEMANDA · retesteada'. Déjalo vacío para no añadir nada.")
+string zoneTextSizeIn = input.string("Diminuto", "Tamaño del texto", options=["Diminuto", "Pequeño", "Normal", "Grande", "Enorme", "Auto"], group=GROUP_ZSTYLE)
+string zoneTextAlignIn = input.string("Centro", "Posición del texto", options=["Izquierda", "Centro", "Derecha"], group=GROUP_ZSTYLE)
+
+// Estilo de etiquetas
+color bullStructColor = input.color(color.new(color.teal, 10), "BOS/CHoCH alcista", inline="scol", group=GROUP_LABELS)
+color bearStructColor = input.color(color.new(color.red, 10), "bajista", inline="scol", group=GROUP_LABELS)
+color structTextColor = input.color(color.white, "texto", inline="scol", group=GROUP_LABELS)
+string structSizeIn = input.string("Diminuto", "Tamaño BOS/CHoCH", options=["Diminuto", "Pequeño", "Normal", "Grande", "Enorme", "Auto"], group=GROUP_LABELS)
+color buyColor = input.color(color.teal, "COMPRA", inline="sig", group=GROUP_LABELS)
+color sellColor = input.color(color.red, "VENTA", inline="sig", group=GROUP_LABELS)
+color signalTextColor = input.color(color.white, "texto", inline="sig", group=GROUP_LABELS)
+string signalSizeIn = input.string("Pequeño", "Tamaño COMPRA/VENTA", options=["Diminuto", "Pequeño", "Normal", "Grande", "Enorme", "Auto"], group=GROUP_LABELS)
+string buyText = input.string("COMPRA", "Texto compra", group=GROUP_LABELS)
+string sellText = input.string("VENTA", "Texto venta", group=GROUP_LABELS)
+bool showScoreInLabel = input.bool(true, "Mostrar puntuación (3/4) en la etiqueta", group=GROUP_LABELS)
+bool showLevelsInLabel = input.bool(false, "Mostrar stop y TP en la etiqueta", group=GROUP_LABELS, tooltip="Usa el stop y el TP del grupo de alertas. Solo informativo: no cambia las señales.")
+
+// Panel
+string panelPosIn = input.string("Arriba derecha", "Posición", options=["Arriba derecha", "Arriba izquierda", "Abajo derecha", "Abajo izquierda", "Centro derecha", "Centro izquierda"], group=GROUP_PANEL)
+string panelSizeIn = input.string("Diminuto", "Tamaño del texto", options=["Diminuto", "Pequeño", "Normal", "Grande"], group=GROUP_PANEL)
+
+// Alertas con mensaje personalizado para Alertsify u otro webhook
+bool useCustomAlerts = input.bool(true, "Enviar alert() con mensaje personalizado", group=GROUP_ALERTS, tooltip="En TradingView crea la alerta con la condición 'Cualquier llamada a la función alert()'. Se envía una vez al cierre de la vela de la señal.")
+int alertQty = input.int(1, "Contratos {{qty}}", minval=1, group=GROUP_ALERTS)
+float stopBufferPts = input.float(0.0, "Margen del stop fuera de la zona (puntos)", minval=0.0, step=0.25, group=GROUP_ALERTS, tooltip="{{stop}} = borde lejano de la zona ± este margen.")
+float tpPoints = input.float(200.0, "Take profit {{tp}} (puntos desde la entrada)", minval=0.25, step=0.25, group=GROUP_ALERTS, tooltip="{{tp}} = cierre de la vela de señal ± estos puntos.")
+string buyMsgTpl = input.text_area('{"side":"buy","symbol":"{{ticker}}","qty":{{qty}},"entry":{{entry}},"stop":{{stop}},"tp":{{tp}}}', "Mensaje COMPRA", group=GROUP_ALERTS, tooltip="Pega aquí la plantilla de Alertsify. Variables: {{side}} {{ticker}} {{tickerid}} {{exchange}} {{interval}} {{close}} {{entry}} {{stop}} {{tp}} {{risk}} {{zone_top}} {{zone_bottom}} {{score}} {{qty}} {{time}}")
+string sellMsgTpl = input.text_area('{"side":"sell","symbol":"{{ticker}}","qty":{{qty}},"entry":{{entry}},"stop":{{stop}},"tp":{{tp}}}', "Mensaje VENTA", group=GROUP_ALERTS, tooltip="Mismas variables que el mensaje de compra.")
+
+// Conversión de las opciones de texto a constantes de Pine
+f_size(string s) =>
+    switch s
+        "Diminuto" => size.tiny
+        "Pequeño" => size.small
+        "Normal" => size.normal
+        "Grande" => size.large
+        "Enorme" => size.huge
+        => size.auto
+
+f_borderStyle(string s) =>
+    switch s
+        "Discontinuo" => line.style_dashed
+        "Punteado" => line.style_dotted
+        => line.style_solid
+
+f_align(string s) =>
+    switch s
+        "Izquierda" => text.align_left
+        "Derecha" => text.align_right
+        => text.align_center
+
+f_position(string s) =>
+    switch s
+        "Arriba izquierda" => position.top_left
+        "Abajo derecha" => position.bottom_right
+        "Abajo izquierda" => position.bottom_left
+        "Centro derecha" => position.middle_right
+        "Centro izquierda" => position.middle_left
+        => position.top_right
+
+f_usedText(string baseText) =>
+    showZoneText ? (usedText == "" ? baseText : baseText + " · " + usedText) : ""
+
+f_num(float x) =>
+    str.tostring(math.round_to_mintick(x))
+
+f_fillMsg(string tpl, string side, float entry, float stop, float tp, int score, float zTop, float zBot) =>
+    string m = tpl
+    m := str.replace_all(m, "{{side}}", side)
+    m := str.replace_all(m, "{{tickerid}}", syminfo.tickerid)
+    m := str.replace_all(m, "{{ticker}}", syminfo.ticker)
+    m := str.replace_all(m, "{{exchange}}", syminfo.prefix)
+    m := str.replace_all(m, "{{interval}}", timeframe.period)
+    m := str.replace_all(m, "{{close}}", f_num(close))
+    m := str.replace_all(m, "{{entry}}", f_num(entry))
+    m := str.replace_all(m, "{{stop}}", f_num(stop))
+    m := str.replace_all(m, "{{tp}}", f_num(tp))
+    m := str.replace_all(m, "{{risk}}", f_num(math.abs(entry - stop)))
+    m := str.replace_all(m, "{{zone_top}}", f_num(zTop))
+    m := str.replace_all(m, "{{zone_bottom}}", f_num(zBot))
+    m := str.replace_all(m, "{{score}}", str.tostring(score))
+    m := str.replace_all(m, "{{qty}}", str.tostring(alertQty))
+    m := str.replace_all(m, "{{time}}", str.format_time(timenow, "yyyy-MM-dd'T'HH:mm:ssZ", "UTC"))
+    m
+
+string zoneTextSize = f_size(zoneTextSizeIn)
+string zoneBorderStyle = f_borderStyle(zoneBorderStyleIn)
+string zoneTextAlign = f_align(zoneTextAlignIn)
+string structSize = f_size(structSizeIn)
+string signalSize = f_size(signalSizeIn)
+string panelSize = f_size(panelSizeIn)
+
+int chartSeconds = timeframe.in_seconds(timeframe.period)
+if barstate.isfirst and (timeframe.in_seconds(tfFast) < chartSeconds or timeframe.in_seconds(tfSlow) < chartSeconds)
+    runtime.error("Los marcos MTF deben ser iguales o superiores al marco del gráfico.")
+
+float atr = ta.atr(atrLen)
+float body = math.abs(close - open)
+float localEma = ta.ema(close, localEmaLen)
+
+// Solo se usan velas MTF cerradas para que el sesgo no cambie dentro de la vela superior.
+float fastClose = request.security(syminfo.tickerid, tfFast, close[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+float fastEma = request.security(syminfo.tickerid, tfFast, ta.ema(close, trendEmaLen)[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+float slowClose = request.security(syminfo.tickerid, tfSlow, close[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+float slowEma = request.security(syminfo.tickerid, tfSlow, ta.ema(close, trendEmaLen)[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+bool fastBull = fastClose > fastEma
+bool fastBear = fastClose < fastEma
+bool slowBull = slowClose > slowEma
+bool slowBear = slowClose < slowEma
+
+float pivotHigh = ta.pivothigh(high, pivotLen, pivotLen)
+float pivotLow = ta.pivotlow(low, pivotLen, pivotLen)
+var float swingHigh = na
+var float swingLow = na
+var bool swingHighBroken = false
+var bool swingLowBroken = false
+var int structureBias = 0
+
+if not na(pivotHigh)
+    swingHigh := pivotHigh
+    swingHighBroken := false
+if not na(pivotLow)
+    swingLow := pivotLow
+    swingLowBroken := false
+
+bool bullishBreak = not na(swingHigh) and not swingHighBroken and close > swingHigh and close[1] <= swingHigh
+bool bearishBreak = not na(swingLow) and not swingLowBroken and close < swingLow and close[1] >= swingLow
+
+var array<box> demandBoxes = array.new<box>()
+var array<bool> demandUsed = array.new<bool>()
+var array<box> supplyBoxes = array.new<box>()
+var array<bool> supplyUsed = array.new<bool>()
+
+bool demandRetest = false
+bool supplyRetest = false
+box demandCandidate = na
+box supplyCandidate = na
+float demandStopBase = na
+float supplyStopBase = na
+
+// Una señal por zona: primer retesteo con rechazo, confirmado al cierre.
+if array.size(demandBoxes) > 0
+    for i = array.size(demandBoxes) - 1 to 0
+        box zone = array.get(demandBoxes, i)
+        float zoneTop = box.get_top(zone)
+        float zoneBottom = box.get_bottom(zone)
+        if close < zoneBottom
+            box.delete(zone)
+            array.remove(demandBoxes, i)
+            array.remove(demandUsed, i)
+        else
+            bool touched = low <= zoneTop and high >= zoneBottom
+            bool rejected = touched and close > zoneTop and close > open and barstate.isconfirmed
+            if rejected and not array.get(demandUsed, i) and not demandRetest
+                demandRetest := true
+                demandCandidate := zone
+                demandStopBase := zoneBottom
+
+if array.size(supplyBoxes) > 0
+    for i = array.size(supplyBoxes) - 1 to 0
+        box zone = array.get(supplyBoxes, i)
+        float zoneTop = box.get_top(zone)
+        float zoneBottom = box.get_bottom(zone)
+        if close > zoneTop
+            box.delete(zone)
+            array.remove(supplyBoxes, i)
+            array.remove(supplyUsed, i)
+        else
+            bool touched = high >= zoneBottom and low <= zoneTop
+            bool rejected = touched and close < zoneBottom and close < open and barstate.isconfirmed
+            if rejected and not array.get(supplyUsed, i) and not supplyRetest
+                supplyRetest := true
+                supplyCandidate := zone
+                supplyStopBase := zoneTop
+
+// BOS/CHoCH se etiqueta cuando el cierre cruza un swing ya confirmado.
+if bullishBreak
+    bool isChoch = structureBias == -1
+    string breakName = isChoch ? "CHoCH alcista" : "BOS alcista"
+    swingHighBroken := true
+    structureBias := 1
+    if showStructure and (isChoch ? showChoch : showBos)
+        label.new(bar_index, swingHigh, breakName, style=label.style_label_down, color=bullStructColor, textcolor=structTextColor, size=structSize)
+    if close > open and body >= atr * minImpulseATR
+        int origin = na
+        for i = 1 to searchBars
+            if na(origin) and close[i] < open[i]
+                origin := i
+        if not na(origin)
+            float zoneTop = open[origin]
+            float zoneBottom = low[origin]
+            if zoneTop > zoneBottom
+                box newZone = box.new(left=bar_index - origin, top=zoneTop, right=bar_index, bottom=zoneBottom, xloc=xloc.bar_index, extend=extend.right, border_color=color.new(demandColor, zoneBorderTransp), border_width=zoneBorderWidth, border_style=zoneBorderStyle, bgcolor=color.new(demandColor, zoneFillTransp), text=showZoneText ? demandText : "", text_color=demandColor, text_size=zoneTextSize, text_halign=zoneTextAlign)
+                array.push(demandBoxes, newZone)
+                array.push(demandUsed, false)
+                if array.size(demandBoxes) > zonesToKeep
+                    box oldest = array.shift(demandBoxes)
+                    array.shift(demandUsed)
+                    box.delete(oldest)
+
+if bearishBreak
+    bool isChoch = structureBias == 1
+    string breakName = isChoch ? "CHoCH bajista" : "BOS bajista"
+    swingLowBroken := true
+    structureBias := -1
+    if showStructure and (isChoch ? showChoch : showBos)
+        label.new(bar_index, swingLow, breakName, style=label.style_label_up, color=bearStructColor, textcolor=structTextColor, size=structSize)
+    if close < open and body >= atr * minImpulseATR
+        int origin = na
+        for i = 1 to searchBars
+            if na(origin) and close[i] > open[i]
+                origin := i
+        if not na(origin)
+            float zoneTop = high[origin]
+            float zoneBottom = open[origin]
+            if zoneTop > zoneBottom
+                box newZone = box.new(left=bar_index - origin, top=zoneTop, right=bar_index, bottom=zoneBottom, xloc=xloc.bar_index, extend=extend.right, border_color=color.new(supplyColor, zoneBorderTransp), border_width=zoneBorderWidth, border_style=zoneBorderStyle, bgcolor=color.new(supplyColor, zoneFillTransp), text=showZoneText ? supplyText : "", text_color=supplyColor, text_size=zoneTextSize, text_halign=zoneTextAlign)
+                array.push(supplyBoxes, newZone)
+                array.push(supplyUsed, false)
+                if array.size(supplyBoxes) > zonesToKeep
+                    box oldest = array.shift(supplyBoxes)
+                    array.shift(supplyUsed)
+                    box.delete(oldest)
+
+int buyScore = (fastBull ? 1 : 0) + (slowBull ? 1 : 0) + (close > localEma ? 1 : 0) + (structureBias == 1 ? 1 : 0)
+int sellScore = (fastBear ? 1 : 0) + (slowBear ? 1 : 0) + (close < localEma ? 1 : 0) + (structureBias == -1 ? 1 : 0)
+int demandCandidateIndex = demandRetest ? array.indexof(demandBoxes, demandCandidate) : -1
+int supplyCandidateIndex = supplyRetest ? array.indexof(supplyBoxes, supplyCandidate) : -1
+bool buySignal = demandRetest and demandCandidateIndex >= 0 and buyScore >= minScore
+bool sellSignal = supplyRetest and supplyCandidateIndex >= 0 and sellScore >= minScore
+
+// Niveles informativos para etiquetas y alertas. No intervienen en las señales.
+float buyStop = demandStopBase - stopBufferPts
+float buyTp = close + tpPoints
+float sellStop = supplyStopBase + stopBufferPts
+float sellTp = close - tpPoints
+
+if buySignal
+    array.set(demandUsed, demandCandidateIndex, true)
+    box.set_bgcolor(demandCandidate, color.new(demandColor, usedFillTransp))
+    box.set_text(demandCandidate, f_usedText(demandText))
+    if showSignals
+        string buyLabel = buyText + (showScoreInLabel ? " " + str.tostring(buyScore) + "/4" : "")
+        if showLevelsInLabel
+            buyLabel += "\nSL " + f_num(buyStop) + " · TP " + f_num(buyTp)
+        label.new(bar_index, low, buyLabel, style=label.style_label_up, color=buyColor, textcolor=signalTextColor, size=signalSize)
+    if useCustomAlerts
+        alert(f_fillMsg(buyMsgTpl, "buy", close, buyStop, buyTp, buyScore, box.get_top(demandCandidate), box.get_bottom(demandCandidate)), alert.freq_once_per_bar_close)
+if sellSignal
+    array.set(supplyUsed, supplyCandidateIndex, true)
+    box.set_bgcolor(supplyCandidate, color.new(supplyColor, usedFillTransp))
+    box.set_text(supplyCandidate, f_usedText(supplyText))
+    if showSignals
+        string sellLabel = sellText + (showScoreInLabel ? " " + str.tostring(sellScore) + "/4" : "")
+        if showLevelsInLabel
+            sellLabel += "\nSL " + f_num(sellStop) + " · TP " + f_num(sellTp)
+        label.new(bar_index, high, sellLabel, style=label.style_label_down, color=sellColor, textcolor=signalTextColor, size=signalSize)
+    if useCustomAlerts
+        alert(f_fillMsg(sellMsgTpl, "sell", close, sellStop, sellTp, sellScore, box.get_top(supplyCandidate), box.get_bottom(supplyCandidate)), alert.freq_once_per_bar_close)
+
+plot(showLocalEma ? localEma : na, "EMA local", color=localEmaColor, linewidth=localEmaWidth)
+// Valores ocultos (solo ventana de datos) para usar {{plot("...")}} en las alertas clásicas.
+plot(buySignal ? buyStop : na, "Stop compra", color=demandColor, display=display.data_window)
+plot(buySignal ? buyTp : na, "TP compra", color=demandColor, display=display.data_window)
+plot(sellSignal ? sellStop : na, "Stop venta", color=supplyColor, display=display.data_window)
+plot(sellSignal ? sellTp : na, "TP venta", color=supplyColor, display=display.data_window)
+
+alertcondition(buySignal, "Compra: retesteo de demanda", "Retesteo alcista confirmado en {{ticker}} ({{interval}}), cierre {{close}}")
+alertcondition(sellSignal, "Venta: retesteo de oferta", "Retesteo bajista confirmado en {{ticker}} ({{interval}}), cierre {{close}}")
+
+var table panel = table.new(f_position(panelPosIn), 2, 4, frame_color=color.new(color.gray, 35), frame_width=1, border_width=1)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "MARCO", text_color=color.white, bgcolor=color.new(color.black, 0), text_size=panelSize)
+    table.cell(panel, 1, 0, "SESGO EMA " + str.tostring(trendEmaLen), text_color=color.white, bgcolor=color.new(color.black, 0), text_size=panelSize)
+    table.cell(panel, 0, 1, tfFast, text_color=color.silver, text_size=panelSize)
+    table.cell(panel, 1, 1, fastBull ? "ALCISTA" : fastBear ? "BAJISTA" : "NEUTRAL", text_color=fastBull ? demandColor : fastBear ? supplyColor : color.gray, text_size=panelSize)
+    table.cell(panel, 0, 2, tfSlow, text_color=color.silver, text_size=panelSize)
+    table.cell(panel, 1, 2, slowBull ? "ALCISTA" : slowBear ? "BAJISTA" : "NEUTRAL", text_color=slowBull ? demandColor : slowBear ? supplyColor : color.gray, text_size=panelSize)
+    table.cell(panel, 0, 3, "ESTRUCTURA", text_color=color.silver, text_size=panelSize)
+    table.cell(panel, 1, 3, structureBias == 1 ? "ALCISTA" : structureBias == -1 ? "BAJISTA" : "SIN SESGO", text_color=structureBias == 1 ? demandColor : structureBias == -1 ? supplyColor : color.gray, text_size=panelSize)
+else if barstate.islast and not showPanel
+    table.clear(panel, 0, 0, 1, 3)
