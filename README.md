@@ -5,6 +5,7 @@
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
 | [`Zonas_Oferta_Demanda_MTF.pine`](Zonas_Oferta_Demanda_MTF.pine) | Zonas de oferta/demanda con BOS/CHoCH, señales COMPRA/VENTA filtradas por MTF, alertas para Alertsify e **IFVG** configurables. |
+| [`SMT_MSS_BOS_CHSanchez.pine`](SMT_MSS_BOS_CHSanchez.pine) | SMT con ES/YM, MSS y BOS, sesiones Tokio/Londres/Nueva York y **liquidez Buyside/Sellside** con barridos (LuxAlgo). |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
@@ -153,6 +154,20 @@ Ajustes en tres grupos: **IFVG · detección** (dirección, hueco mín./máx. en
 Alertas: *IFVG alcista nueva*, *IFVG bajista nueva*, *Retesteo de IFVG alcista* y *Retesteo de IFVG bajista*. Son `alertcondition()`, así que la alerta "Cualquier llamada a la función alert()" de Alertsify no las recibe.
 
 Con NQ en 5 minutos (60 días de Yahoo) salen unas 27 IFVG al día con hueco mínimo de 0,25 ATR, 13 con 0,5 ATR (valor por defecto), 6 con 0,75 y 3 con 1 ATR. Es solo densidad de dibujo, no una medida de acierto.
+
+## SMT + MSS + BOS [CHSanchez] · Liquidez Buyside / Sellside
+
+Se ha añadido **Buyside & Sellside Liquidity [LuxAlgo]** (adaptación para Alertsify) como un bloque independiente. SMT, MSS, BOS, la señal combinada SMT → MSS, las sesiones y sus 9 alertas funcionan exactamente igual que antes. Fuera del bloque solo cambia `max_bars_back = 3000` en `indicator()`, el mismo valor que tenía el indicador de liquidez. Amplía el historial disponible, pero no cambia ningún cálculo.
+
+- **Niveles Buyside / Sellside:** 3 o más máximos (o mínimos) de swing a la misma altura, dentro de un margen de ATR. Ahí suele haber stops acumulados.
+- **Barrido:** cuando el precio supera el nivel se dibuja la zona de la ruptura, que sigue creciendo mientras el precio no se aleje más de *Margin* × ATR.
+- **Vacíos de liquidez (Liquidity Voids):** huecos de más de 1 ATR(200), desactivados por defecto, igual que en el original.
+- La lógica, los inputs, los valores por defecto y los textos son los del original (grupo *Liquidity Detection*). El único input nuevo es **Mostrar liquidez Buyside / Sellside**, para ocultar todo el bloque.
+- Se renombraron las variables que chocaban con el SMT (`ph`, `pl`, `x1`, `y1`, `y2`) y las genéricas (`atr`, `per`, `mode`…) con el prefijo `liq`. Las 259 líneas de código son idénticas al original una vez deshecho el renombre.
+
+Alertas nuevas: *Buyside liquidity detected*, *Sellside liquidity detected*, *Buyside liquidity breached*, *Sellside liquidity breached* y *Any liquidity event*. *Cualquier señal* sigue siendo solo SMT/MSS/BOS.
+
+**Límite de dibujos compartido (500 líneas y 500 cajas).** Con los valores por defecto la liquidez usa como mucho 12 líneas y 18 cajas. Si activas los vacíos en modo *Historical*, en NQ de 5 minutos salen unos 4,7 vacíos al día (13 cajas cada uno) y se supera el límite en pocos días. Entonces TradingView borra las cajas más antiguas, incluidas las de sesiones antiguas. En modo *Present* (últimas 500 velas) salen unas 130 cajas, sin problema.
 
 ---
 

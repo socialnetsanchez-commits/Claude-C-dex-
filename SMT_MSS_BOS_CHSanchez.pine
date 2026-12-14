@@ -2,9 +2,10 @@
 // Basado en "Pure Price Action ICT Tools" y "SMT Divergences" de © LuxAlgo
 // Versión reducida: solo SMT, MSS y BOS — [CHSanchez]
 // + Sesiones Tokio / Londres / Nueva York (igual que en "CH Zone Signals by Sanchez")
+// + Liquidez Buyside / Sellside, barridos y vacíos de liquidez ("Buyside & Sellside Liquidity" de © LuxAlgo, adaptación para Alertsify)
 
 //@version=6
-indicator('SMT + MSS + BOS [CHSanchez]', 'SMT/MSS/BOS', overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+indicator('SMT + MSS + BOS [CHSanchez]', 'SMT/MSS/BOS', overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500, max_bars_back = 3000)
 
 //---------------------------------------------------------------------------------------------------------------------
 // Inputs
@@ -80,6 +81,28 @@ s3Tz     = input.string('America/New_York', '', inline = 's3', group = grpSES)
 sesBg    = input.color(color.new(#787b86, 82), 'Caja', inline = 'sc', group = grpSES)
 sesText  = input.color(#787b86, 'Nombre', inline = 'sc', group = grpSES)
 sesTxtSz = input.string('Normal', '', options = ['Tiny', 'Small', 'Normal'], inline = 'sc', group = grpSES)
+
+// --- Liquidez Buyside / Sellside (mismos inputs y valores por defecto que "Buyside & Sellside Liquidity [LuxAlgo]")
+liqGrp = 'Liquidity Detection'
+liqShow = input.bool(true, 'Mostrar liquidez Buyside / Sellside', group = liqGrp, tooltip = 'Desactívalo para ocultar todo el bloque de liquidez (niveles, barridos y vacíos). No afecta a SMT, MSS, BOS, señal combinada ni sesiones.')
+liqLen = input.int(7, title = 'Detection Length', minval = 3, maxval = 13, inline = 'LIQ', group = liqGrp)
+liqMar = 10 / input.float(6.9, 'Margin', minval = 4, maxval = 9, step = 0.1, inline = 'LIQ', group = liqGrp)
+
+liqBuy = input.bool(true, 'Buyside Liquidity Zones, Margin', inline = 'Buyside', group = liqGrp)
+marBuy = input.float(2.3, '', minval = 1.5, maxval = 10, step = .1, inline = 'Buyside', group = liqGrp)
+cLIQ_B = input.color(color.new(#4caf50, 0), '', inline = 'Buyside', group = liqGrp)
+
+liqSel = input.bool(true, 'Sellside Liquidity Zones, Margin', inline = 'Sellside', group = liqGrp)
+marSel = input.float(2.3, '', minval = 1.5, maxval = 10, step = .1, inline = 'Sellside', group = liqGrp)
+cLIQ_S = input.color(color.new(#f23645, 0), '', inline = 'Sellside', group = liqGrp)
+
+lqVoid = input.bool(false, 'Liquidity Voids, Bullish', inline = 'void', group = liqGrp)
+cLQV_B = input.color(color.new(#4caf50, 0), '', inline = 'void', group = liqGrp)
+cLQV_S = input.color(color.new(#f23645, 0), 'Bearish', inline = 'void', group = liqGrp)
+lqText = input.bool(false, 'Label', inline = 'void', group = liqGrp)
+
+liqMode   = input.string('Present', title = 'Mode', options = ['Present', 'Historical'], inline = 'MOD', group = liqGrp)
+visLiq = input.int(3, '    # Visible Levels', minval = 1, maxval = 50, inline = 'MOD', group = liqGrp)
 
 //---------------------------------------------------------------------------------------------------------------------}
 // Tipos y funciones
@@ -384,6 +407,307 @@ while sesLabels.size() > sesKeep * 3
     sesLabels.shift().delete()
 
 //---------------------------------------------------------------------------------------------------------------------}
+// Liquidez Buyside / Sellside y barridos — misma lógica que "Buyside & Sellside Liquidity [LuxAlgo]" (adaptación Alertsify)
+// Bloque independiente: no lee ni modifica ninguna variable de SMT / MSS / BOS / sesiones.
+//---------------------------------------------------------------------------------------------------------------------{
+
+liqMaxSize = 50
+liqAtr     = ta.atr(10)
+liqAtr200  = ta.atr(200)
+liqPer     = liqShow and (liqMode == 'Present' ? last_bar_index - bar_index <= 500 : true)
+
+// ---------- Variables ----------
+// Zigzag de pivotes: dirección, bar_index y precio (antes UDT "ZZ")
+var zzD = array.new<int>(liqMaxSize, 0)
+var zzX = array.new<int>(liqMaxSize, 0)
+var zzY = array.new<float>(liqMaxSize, na)
+
+// Niveles Buyside (antes array<liq>): un array por campo, mismo índice = mismo nivel
+var bBx  = array.new<box>()   // bx  : margen del nivel
+var bBxz = array.new<box>()   // bxz : zona tras la ruptura
+var bBxt = array.new<box>()   // bxt : texto
+var bBrZ = array.new<bool>()  // brZ : zona activa
+var bBrL = array.new<bool>()  // brL : nivel roto
+var bLn  = array.new<line>()  // ln  : línea del nivel
+var bLne = array.new<line>()  // lne : línea punteada extendida
+
+// Niveles Sellside
+var sBx  = array.new<box>()
+var sBxz = array.new<box>()
+var sBxt = array.new<box>()
+var sBrZ = array.new<bool>()
+var sBrL = array.new<bool>()
+var sLn  = array.new<line>()
+var sLne = array.new<line>()
+
+// Vacíos de liquidez
+var b_liq_V = array.new<box>()
+
+var int   liqDir = na
+var int   liqX1  = na
+var float liqY1  = na
+var int   liqX2  = na
+var float liqY2  = na
+
+// Eventos de esta barra (para alertcondition)
+bool buyDetected  = false
+bool sellDetected = false
+bool buyBreached  = false
+bool sellBreached = false
+
+// ---------- Cálculos ----------
+liqX2 := bar_index - 1
+liqPH  = ta.pivothigh(liqLen, 1)
+liqPL  = ta.pivotlow(liqLen, 1)
+
+// ---------- Buyside ----------
+if not na(liqPH)
+    liqDir := array.get(zzD, 0)
+    liqX1  := array.get(zzX, 0)
+    liqY1  := array.get(zzY, 0)
+    liqY2  := nz(high[1])
+
+    if liqDir < 1
+        array.unshift(zzD, 1)
+        array.unshift(zzX, liqX2)
+        array.unshift(zzY, liqY2)
+        array.pop(zzD)
+        array.pop(zzX)
+        array.pop(zzY)
+    else
+        if liqDir == 1 and liqPH > liqY1
+            array.set(zzX, 0, liqX2)
+            array.set(zzY, 0, liqY2)
+
+    if liqPer
+        count = 0
+        st_P  = 0.
+        st_B  = 0
+        minP  = 0.
+        maxP  = 10e6
+
+        for i = 0 to liqMaxSize - 1
+            if array.get(zzD, i) == 1
+                if array.get(zzY, i) > liqPH + (liqAtr / liqMar)
+                    break
+                else
+                    if array.get(zzY, i) > liqPH - (liqAtr / liqMar) and array.get(zzY, i) < liqPH + (liqAtr / liqMar)
+                        count += 1
+                        st_B := array.get(zzX, i)
+                        st_P := array.get(zzY, i)
+                        if array.get(zzY, i) > minP
+                            minP := array.get(zzY, i)
+                        if array.get(zzY, i) < maxP
+                            maxP := array.get(zzY, i)
+
+        if count > 2
+            zTop = math.avg(minP, maxP) + (liqAtr / liqMar)
+            zBot = math.avg(minP, maxP) - (liqAtr / liqMar)
+
+            sameLevel = false
+            if array.size(bBx) > 0
+                sameLevel := st_B == box.get_left(array.get(bBx, 0))
+
+            if sameLevel
+                box.set_top(array.get(bBx, 0), zTop)
+                box.set_rightbottom(array.get(bBx, 0), bar_index + 10, zBot)
+            else
+                array.unshift(bBx, box.new(st_B, zTop, bar_index + 10, zBot, bgcolor = color(na), border_color = color(na)))
+                array.unshift(bBxz, box.new(st_B, st_P, st_B, st_P, bgcolor = color(na), border_color = color(na)))
+                array.unshift(bBxt, box.new(st_B, st_P, bar_index + 10, st_P, text = 'Buyside liquidity', text_size = size.tiny, text_halign = text.align_left, text_valign = text.align_bottom, text_color = color.new(cLIQ_B, 25), bgcolor = color(na), border_color = color(na)))
+                array.unshift(bBrZ, false)
+                array.unshift(bBrL, false)
+                array.unshift(bLn, line.new(st_B, st_P, bar_index - 1, st_P, color = color.new(cLIQ_B, 0)))
+                array.unshift(bLne, line.new(bar_index - 1, st_P, bar_index, st_P, color = color.new(cLIQ_B, 0), style = line.style_dotted))
+                buyDetected := true
+
+            if array.size(bBx) > visLiq
+                box.delete(array.pop(bBx))
+                box.delete(array.pop(bBxz))
+                box.delete(array.pop(bBxt))
+                array.pop(bBrZ)
+                array.pop(bBrL)
+                line.delete(array.pop(bLn))
+                line.delete(array.pop(bLne))
+
+// ---------- Sellside ----------
+if not na(liqPL)
+    liqDir := array.get(zzD, 0)
+    liqX1  := array.get(zzX, 0)
+    liqY1  := array.get(zzY, 0)
+    liqY2  := nz(low[1])
+
+    if liqDir > -1
+        array.unshift(zzD, -1)
+        array.unshift(zzX, liqX2)
+        array.unshift(zzY, liqY2)
+        array.pop(zzD)
+        array.pop(zzX)
+        array.pop(zzY)
+    else
+        if liqDir == -1 and liqPL < liqY1
+            array.set(zzX, 0, liqX2)
+            array.set(zzY, 0, liqY2)
+
+    if liqPer
+        count = 0
+        st_P  = 0.
+        st_B  = 0
+        minP  = 0.
+        maxP  = 10e6
+
+        for i = 0 to liqMaxSize - 1
+            if array.get(zzD, i) == -1
+                if array.get(zzY, i) < liqPL - (liqAtr / liqMar)
+                    break
+                else
+                    if array.get(zzY, i) > liqPL - (liqAtr / liqMar) and array.get(zzY, i) < liqPL + (liqAtr / liqMar)
+                        count += 1
+                        st_B := array.get(zzX, i)
+                        st_P := array.get(zzY, i)
+                        if array.get(zzY, i) > minP
+                            minP := array.get(zzY, i)
+                        if array.get(zzY, i) < maxP
+                            maxP := array.get(zzY, i)
+
+        if count > 2
+            zTop = math.avg(minP, maxP) + (liqAtr / liqMar)
+            zBot = math.avg(minP, maxP) - (liqAtr / liqMar)
+
+            sameLevel = false
+            if array.size(sBx) > 0
+                sameLevel := st_B == box.get_left(array.get(sBx, 0))
+
+            if sameLevel
+                box.set_top(array.get(sBx, 0), zTop)
+                box.set_rightbottom(array.get(sBx, 0), bar_index + 10, zBot)
+            else
+                array.unshift(sBx, box.new(st_B, zTop, bar_index + 10, zBot, bgcolor = color(na), border_color = color(na)))
+                array.unshift(sBxz, box.new(st_B, st_P, st_B, st_P, bgcolor = color(na), border_color = color(na)))
+                array.unshift(sBxt, box.new(st_B, st_P, bar_index + 10, st_P, text = 'Sellside liquidity', text_size = size.tiny, text_halign = text.align_left, text_valign = text.align_top, text_color = color.new(cLIQ_S, 25), bgcolor = color(na), border_color = color(na)))
+                array.unshift(sBrZ, false)
+                array.unshift(sBrL, false)
+                array.unshift(sLn, line.new(st_B, st_P, bar_index - 1, st_P, color = color.new(cLIQ_S, 0)))
+                array.unshift(sLne, line.new(bar_index - 1, st_P, bar_index, st_P, color = color.new(cLIQ_S, 0), style = line.style_dotted))
+                sellDetected := true
+
+            if array.size(sBx) > visLiq
+                box.delete(array.pop(sBx))
+                box.delete(array.pop(sBxz))
+                box.delete(array.pop(sBxt))
+                array.pop(sBrZ)
+                array.pop(sBrL)
+                line.delete(array.pop(sLn))
+                line.delete(array.pop(sLne))
+
+// ---------- Ruptura de niveles Buyside ----------
+if array.size(bBx) > 0
+    for i = 0 to array.size(bBx) - 1
+        lvlBox  = array.get(bBx, i)
+        zoneBox = array.get(bBxz, i)
+        lvlLine = array.get(bLn, i)
+        extLine = array.get(bLne, i)
+
+        if not array.get(bBrL, i)
+            line.set_x2(extLine, bar_index)
+
+            if high > box.get_top(lvlBox)
+                array.set(bBrL, i, true)
+                array.set(bBrZ, i, true)
+                buyBreached := true
+
+                box.set_lefttop(zoneBox, bar_index - 1, math.min(line.get_y1(lvlLine) + marBuy * liqAtr, high))
+                box.set_rightbottom(zoneBox, bar_index + 1, line.get_y1(lvlLine))
+                box.set_bgcolor(zoneBox, color.new(cLIQ_B, liqBuy ? 73 : 100))
+
+        else if array.get(bBrZ, i)
+            if low > line.get_y1(lvlLine) - marBuy * liqAtr and high < line.get_y1(lvlLine) + marBuy * liqAtr
+                box.set_right(zoneBox, bar_index + 1)
+                box.set_top(zoneBox, math.max(high, box.get_top(zoneBox)))
+                if liqBuy
+                    line.set_x2(extLine, bar_index + 1)
+            else
+                array.set(bBrZ, i, false)
+
+// ---------- Ruptura de niveles Sellside ----------
+if array.size(sBx) > 0
+    for i = 0 to array.size(sBx) - 1
+        lvlBox  = array.get(sBx, i)
+        zoneBox = array.get(sBxz, i)
+        lvlLine = array.get(sLn, i)
+        extLine = array.get(sLne, i)
+
+        if not array.get(sBrL, i)
+            line.set_x2(extLine, bar_index)
+
+            if low < box.get_bottom(lvlBox)
+                array.set(sBrL, i, true)
+                array.set(sBrZ, i, true)
+                sellBreached := true
+
+                box.set_lefttop(zoneBox, bar_index - 1, line.get_y1(lvlLine))
+                box.set_rightbottom(zoneBox, bar_index + 1, math.max(line.get_y1(lvlLine) - marSel * liqAtr, low))
+                box.set_bgcolor(zoneBox, color.new(cLIQ_S, liqSel ? 73 : 100))
+
+        else if array.get(sBrZ, i)
+            if low > line.get_y1(lvlLine) - marSel * liqAtr and high < line.get_y1(lvlLine) + marSel * liqAtr
+                box.set_rightbottom(zoneBox, bar_index + 1, math.min(low, box.get_bottom(zoneBox)))
+                if liqSel
+                    line.set_x2(extLine, bar_index + 1)
+            else
+                array.set(sBrZ, i, false)
+
+// ---------- Vacíos de liquidez (Liquidity Voids) ----------
+// Se calculan en cada barra; "[1] and per[1]" equivale al bull[1]/bear[1] local del original
+bullVoid = low - high[2] > liqAtr200 and low > high[2] and close[1] > high[2]
+bearVoid = low[2] - high > liqAtr200 and high < low[2] and close[1] < low[2]
+bullPrev = bullVoid[1] and liqPer[1]
+bearPrev = bearVoid[1] and liqPer[1]
+
+if lqVoid and liqPer
+    if bullVoid
+        l = 13
+        if bullPrev
+            st = math.abs(low - low[1]) / l
+            for i = 0 to l - 1
+                array.push(b_liq_V, box.new(bar_index - 2, low[1] + i * st, bar_index, low[1] + (i + 1) * st, border_color = color(na), bgcolor = color.new(cLQV_B, 90)))
+        else
+            st = math.abs(low - high[2]) / l
+            for i = 0 to l - 1
+                if lqText and i == 0
+                    array.push(b_liq_V, box.new(bar_index - 2, high[2] + i * st, bar_index, high[2] + (i + 1) * st, text = 'Liquidity Void   ', text_size = size.tiny, text_halign = text.align_right, text_valign = text.align_bottom, text_color = color(na), border_color = color(na), bgcolor = color.new(cLQV_B, 90)))
+                else
+                    array.push(b_liq_V, box.new(bar_index - 2, high[2] + i * st, bar_index, high[2] + (i + 1) * st, border_color = color(na), bgcolor = color.new(cLQV_B, 90)))
+
+    if bearVoid
+        l = 13
+        if bearPrev
+            st = math.abs(high[1] - high) / l
+            for i = 0 to l - 1
+                array.push(b_liq_V, box.new(bar_index - 2, high + i * st, bar_index, high + (i + 1) * st, border_color = color(na), bgcolor = color.new(cLQV_S, 90)))
+        else
+            st = math.abs(low[2] - high) / l
+            for i = 0 to l - 1
+                if lqText and i == l - 1
+                    array.push(b_liq_V, box.new(bar_index - 2, high + i * st, bar_index, high + (i + 1) * st, text = 'Liquidity Void   ', text_size = size.tiny, text_halign = text.align_right, text_valign = text.align_top, text_color = color(na), border_color = color(na), bgcolor = color.new(cLQV_S, 90)))
+                else
+                    array.push(b_liq_V, box.new(bar_index - 2, high + i * st, bar_index, high + (i + 1) * st, border_color = color(na), bgcolor = color.new(cLQV_S, 90)))
+
+if array.size(b_liq_V) > 0
+    qt = array.size(b_liq_V)
+    for bn = qt - 1 to 0
+        if bn < array.size(b_liq_V)
+            cBX    = array.get(b_liq_V, bn)
+            cBXmid = math.avg(box.get_bottom(cBX), box.get_top(cBX))
+
+            if math.sign(close[1] - cBXmid) != math.sign(close - cBXmid) or math.sign(close[1] - cBXmid) != math.sign(low - cBXmid) or math.sign(close[1] - cBXmid) != math.sign(high - cBXmid)
+                array.remove(b_liq_V, bn)
+            else
+                box.set_right(cBX, bar_index + 1)
+                if bar_index - box.get_left(cBX) > 21
+                    box.set_text_color(cBX, color.new(color.gray, 25))
+
+//---------------------------------------------------------------------------------------------------------------------}
 // Alertas
 //---------------------------------------------------------------------------------------------------------------------{
 
@@ -396,5 +720,12 @@ alertcondition(smtBear, 'SMT bajista', 'SMT bajista (máximos) en {{ticker}} ({{
 alertcondition(comboLong,  'SMT + MSS alcista', 'SMT alcista + MSS alcista en {{ticker}} ({{interval}}) - cierre {{close}}')
 alertcondition(comboShort, 'SMT + MSS bajista', 'SMT bajista + MSS bajista en {{ticker}} ({{interval}}) - cierre {{close}}')
 alertcondition(bullMSS or bearMSS or bullBOS or bearBOS or smtBull or smtBear, 'Cualquier señal', 'Nueva señal SMT/MSS/BOS en {{ticker}} ({{interval}})')
+
+// Liquidez Buyside / Sellside (mismas alertas que el indicador original de liquidez)
+alertcondition(buyDetected, 'Buyside liquidity detected', 'buyside liquidity level detected/updated for {{ticker}}')
+alertcondition(sellDetected, 'Sellside liquidity detected', 'sellside liquidity level detected/updated for {{ticker}}')
+alertcondition(buyBreached, 'Buyside liquidity breached', 'buyside liquidity level breached for {{ticker}}')
+alertcondition(sellBreached, 'Sellside liquidity breached', 'sellside liquidity level breached for {{ticker}}')
+alertcondition(buyDetected or sellDetected or buyBreached or sellBreached, 'Any liquidity event', 'liquidity event for {{ticker}} at {{close}}')
 
 //---------------------------------------------------------------------------------------------------------------------}
