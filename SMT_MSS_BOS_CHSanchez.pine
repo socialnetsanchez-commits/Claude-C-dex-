@@ -1,0 +1,400 @@
+// This work is licensed under a Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0) https://creativecommons.org/licenses/by-nc-sa/4.0/
+// Basado en "Pure Price Action ICT Tools" y "SMT Divergences" de © LuxAlgo
+// Versión reducida: solo SMT, MSS y BOS — [CHSanchez]
+// + Sesiones Tokio / Londres / Nueva York (igual que en "CH Zone Signals by Sanchez")
+
+//@version=6
+indicator('SMT + MSS + BOS [CHSanchez]', 'SMT/MSS/BOS', overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+
+//---------------------------------------------------------------------------------------------------------------------
+// Inputs
+//---------------------------------------------------------------------------------------------------------------------{
+
+// --- Estructura de mercado: detección
+grpMS      = 'Market Structure (MSS / BOS)'
+msTerm     = input.string('Intermediate Term', 'Detección', options = ['Short Term', 'Intermediate Term', 'Long Term'], group = grpMS, tooltip = 'Short: fractal de 3 velas. Intermediate: swing formado por swings cortos. Long: swing formado por swings intermedios. Cuanto más largo, menos señales y más relevantes.')
+msBreakSrc = input.string('Close', 'Ruptura confirmada por', options = ['Close', 'Wick'], group = grpMS, tooltip = 'Close: la vela debe CERRAR más allá del swing (recomendado, menos rupturas falsas). Wick: basta con que la mecha lo supere.')
+msMaxShow  = input.int(50, 'Máx. MSS/BOS visibles', minval = 1, maxval = 200, group = grpMS, tooltip = 'Cuando se supera este número se borran las líneas y etiquetas más antiguas.')
+lblPos     = input.string('Centro', 'Posición del texto', options = ['Inicio', 'Centro', 'Final'], group = grpMS, tooltip = 'Inicio: sobre el swing roto. Centro: en medio de la línea. Final: en la vela de la ruptura.')
+
+// --- MSS: estilo
+grpMSS       = 'MSS - estilo'
+showMSS      = input.bool(true, 'Mostrar MSS', group = grpMSS)
+mssStyleIn   = input.string('Solid', 'Línea', options = ['Solid', 'Dashed', 'Dotted'], inline = 'mssl', group = grpMSS)
+mssWidth     = input.int(1, 'Grosor', minval = 1, maxval = 5, inline = 'mssl', group = grpMSS, tooltip = '1 es el mínimo que permite TradingView. Para que se vea aún más fina, baja la opacidad en el selector de color o usa Dotted.')
+mssBullColor = input.color(#089981, 'Color alcista', inline = 'mssc', group = grpMSS)
+mssBearColor = input.color(#f23645, 'bajista', inline = 'mssc', group = grpMSS)
+mssShowText  = input.bool(true, 'Etiqueta', inline = 'msst', group = grpMSS)
+mssText      = input.string('MSS', '', inline = 'msst', group = grpMSS)
+mssSizeIn    = input.string('Tiny', '', options = ['Tiny', 'Small', 'Normal'], inline = 'msst', group = grpMSS)
+
+// --- BOS: estilo
+grpBOS       = 'BOS - estilo'
+showBOS      = input.bool(true, 'Mostrar BOS', group = grpBOS)
+bosStyleIn   = input.string('Dashed', 'Línea', options = ['Solid', 'Dashed', 'Dotted'], inline = 'bosl', group = grpBOS)
+bosWidth     = input.int(1, 'Grosor', minval = 1, maxval = 5, inline = 'bosl', group = grpBOS, tooltip = '1 es el mínimo que permite TradingView. Para que se vea aún más fina, baja la opacidad en el selector de color o usa Dotted.')
+bosBullColor = input.color(#089981, 'Color alcista', inline = 'bosc', group = grpBOS)
+bosBearColor = input.color(#f23645, 'bajista', inline = 'bosc', group = grpBOS)
+bosShowText  = input.bool(true, 'Etiqueta', inline = 'bost', group = grpBOS)
+bosText      = input.string('BOS', '', inline = 'bost', group = grpBOS)
+bosSizeIn    = input.string('Tiny', '', options = ['Tiny', 'Small', 'Normal'], inline = 'bost', group = grpBOS)
+
+// --- SMT (misma detección que "SMT Divergences [LuxAlgo]")
+grpSMT       = 'SMT Divergence'
+showSMT      = input.bool(true, 'Mostrar SMT', group = grpSMT)
+smtLen       = input.int(3, 'Pivot Lookback', minval = 2, group = grpSMT, tooltip = 'Igual que en LuxAlgo. Velas a cada lado para confirmar un máximo/mínimo. La SMT se conoce Pivot Lookback velas DESPUÉS del pivote, aunque se dibuje sobre el pivote.')
+useSym1      = input.bool(true, '', inline = 'symA', group = grpSMT)
+sym1         = input.symbol('CME_MINI_DL:ES1!', 'Símbolo A', inline = 'symA', group = grpSMT)
+inv1         = input.bool(false, 'Inversa', inline = 'symA', group = grpSMT)
+useSym2      = input.bool(true, '', inline = 'symB', group = grpSMT)
+sym2         = input.symbol('CBOT_MINI_DL:YM1!', 'Símbolo B', inline = 'symB', group = grpSMT)
+inv2         = input.bool(false, 'Inversa', inline = 'symB', group = grpSMT, tooltip = 'Desactivado = idéntico a LuxAlgo. Actívalo solo si el símbolo se mueve al revés que el gráfico (por ejemplo DXY frente a Oro).')
+smtStyleIn   = input.string('Solid', 'Línea', options = ['Solid', 'Dashed', 'Dotted'], inline = 'smtl', group = grpSMT)
+smtWidth     = input.int(1, 'Grosor', minval = 1, maxval = 5, inline = 'smtl', group = grpSMT)
+smtPrefix    = input.bool(false, 'Añadir "SMT" a la etiqueta', inline = 'smtt', group = grpSMT, tooltip = 'Desactivado: la etiqueta muestra solo el ticker, como LuxAlgo.')
+smtSizeIn    = input.string('Tiny', '', options = ['Tiny', 'Small', 'Normal'], inline = 'smtt', group = grpSMT)
+smtBearColor = input.color(#ff1100, 'Colores: Swing High', inline = 'smtc', group = grpSMT)
+smtBullColor = input.color(#2157f3, 'Swing Low', inline = 'smtc', group = grpSMT)
+
+// --- Señal combinada (solo alerta / marcador opcional)
+grpCombo  = 'Señal combinada SMT -> MSS'
+comboBars = input.int(20, 'MSS dentro de N velas tras la SMT', minval = 1, group = grpCombo)
+showCombo = input.bool(false, 'Mostrar marcador', group = grpCombo)
+
+// --- Sesiones (cada una con su zona horaria: el horario de verano se ajusta solo)
+grpSES   = 'Sesiones'
+sesShow  = input.bool(true, 'Mostrar sesiones', inline = 'ss', group = grpSES)
+sesKeep  = input.int(10, 'últimos días', minval = 1, maxval = 60, inline = 'ss', group = grpSES, tooltip = 'Las sesiones más antiguas se borran para no agotar el límite de dibujos de TradingView (500 cajas y 500 etiquetas; las etiquetas se comparten con SMT / MSS / BOS).')
+s1On     = input.bool(true, '', inline = 's1', group = grpSES)
+s1Name   = input.string('Tokio', '', inline = 's1', group = grpSES)
+s1Sess   = input.session('0900-1800', '', inline = 's1', group = grpSES)
+s1Tz     = input.string('Asia/Tokyo', '', inline = 's1', group = grpSES)
+s2On     = input.bool(true, '', inline = 's2', group = grpSES)
+s2Name   = input.string('Londres', '', inline = 's2', group = grpSES)
+s2Sess   = input.session('0800-1700', '', inline = 's2', group = grpSES)
+s2Tz     = input.string('Europe/London', '', inline = 's2', group = grpSES)
+s3On     = input.bool(true, '', inline = 's3', group = grpSES)
+s3Name   = input.string('Nueva York', '', inline = 's3', group = grpSES)
+s3Sess   = input.session('0800-1700', '', inline = 's3', group = grpSES)
+s3Tz     = input.string('America/New_York', '', inline = 's3', group = grpSES)
+sesBg    = input.color(color.new(#787b86, 82), 'Caja', inline = 'sc', group = grpSES)
+sesText  = input.color(#787b86, 'Nombre', inline = 'sc', group = grpSES)
+sesTxtSz = input.string('Normal', '', options = ['Tiny', 'Small', 'Normal'], inline = 'sc', group = grpSES)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// Tipos y funciones
+//---------------------------------------------------------------------------------------------------------------------{
+
+type Swing
+    float lastPrice = na
+    float midPrice  = na
+    float prevPrice = na
+    int   lastIndex = na
+    int   midIndex  = na
+    bool  isCrossed = false
+
+type MarketState
+    int trend = 0
+
+lineStyle(string s) =>
+    switch s
+        'Dashed' => line.style_dashed
+        'Dotted' => line.style_dotted
+        => line.style_solid
+
+textSize(string s) =>
+    switch s
+        'Small'  => size.small
+        'Normal' => size.normal
+        => size.tiny
+
+mssStyle = lineStyle(mssStyleIn)
+bosStyle = lineStyle(bosStyleIn)
+smtStyle = lineStyle(smtStyleIn)
+mssSize  = textSize(mssSizeIn)
+bosSize  = textSize(bosSizeIn)
+smtSize  = textSize(smtSizeIn)
+
+// ¿Los tres últimos puntos guardados forman un swing alto / bajo?
+method isPivot(Swing this, bool isHigh) =>
+    isHigh ? (this.prevPrice < this.midPrice and this.midPrice >= this.lastPrice) : (this.prevPrice > this.midPrice and this.midPrice <= this.lastPrice)
+
+// Añade un punto nuevo y desplaza los anteriores
+method addPoint(Swing this, float price, int idx) =>
+    this.isCrossed := false
+    this.prevPrice := this.midPrice
+    this.midPrice  := this.lastPrice
+    this.lastPrice := price
+    this.midIndex  := this.lastIndex
+    this.lastIndex := idx
+    this
+
+// Devuelve 0 = nada, 1 = BOS, 2 = MSS
+// MSS = la ruptura va en contra de la última ruptura registrada. BOS = va a favor.
+method checkBreak(Swing this, bool isBull, MarketState state, float src) =>
+    int  result = 0
+    bool broken = isBull ? src > this.lastPrice : src < this.lastPrice
+    if broken and not this.isCrossed
+        this.isCrossed := true
+        result      := state.trend == (isBull ? -1 : 1) ? 2 : 1
+        state.trend := isBull ? 1 : -1
+    result
+
+// Líneas y etiquetas de MSS/BOS guardadas para poder borrar las más antiguas
+var array<line>  msLines  = array.new<line>()
+var array<label> msLabels = array.new<label>()
+
+drawStructure(Swing sw, bool isBull, int kind) =>
+    bool  isMSS = kind == 2
+    bool  show  = isMSS ? showMSS : showBOS
+    color col   = isMSS ? (isBull ? mssBullColor : mssBearColor) : (isBull ? bosBullColor : bosBearColor)
+    if show
+        msLines.push(line.new(sw.lastIndex, sw.lastPrice, bar_index, sw.lastPrice, color = col, style = isMSS ? mssStyle : bosStyle, width = isMSS ? mssWidth : bosWidth))
+        if isMSS ? mssShowText : bosShowText
+            int x = lblPos == 'Inicio' ? sw.lastIndex : lblPos == 'Final' ? bar_index : math.round((sw.lastIndex + bar_index) / 2)
+            msLabels.push(label.new(x, sw.lastPrice, isMSS ? mssText : bosText, color = color(na), textcolor = col, style = isBull ? label.style_label_down : label.style_label_up, size = isMSS ? mssSize : bosSize))
+        if msLines.size() > msMaxShow
+            msLines.shift().delete()
+        if msLabels.size() > msMaxShow
+            msLabels.shift().delete()
+    show
+
+//---------------------------------------------------------------------------------------------------------------------}
+// Swings: short -> intermediate -> long
+//---------------------------------------------------------------------------------------------------------------------{
+
+var Swing stHigh = Swing.new()
+var Swing stLow  = Swing.new()
+var Swing itHigh = Swing.new()
+var Swing itLow  = Swing.new()
+var Swing ltHigh = Swing.new()
+var Swing ltLow  = Swing.new()
+
+// Short term: fractal de 3 velas
+if high[2] < high[1] and high[1] >= high
+    stHigh.addPoint(high[1], bar_index - 1)
+if low[2] > low[1] and low[1] <= low
+    stLow.addPoint(low[1], bar_index - 1)
+
+// Intermediate term: swing formado por swings cortos
+bool itHighCond = stHigh.isPivot(true)
+bool itLowCond  = stLow.isPivot(false)
+if itHighCond and not itHighCond[1]
+    itHigh.addPoint(stHigh.midPrice, stHigh.midIndex)
+if itLowCond and not itLowCond[1]
+    itLow.addPoint(stLow.midPrice, stLow.midIndex)
+
+// Long term: swing formado por swings intermedios
+bool ltHighCond = itHigh.isPivot(true)
+bool ltLowCond  = itLow.isPivot(false)
+if ltHighCond and not ltHighCond[1]
+    ltHigh.addPoint(itHigh.midPrice, itHigh.midIndex)
+if ltLowCond and not ltLowCond[1]
+    ltLow.addPoint(itLow.midPrice, itLow.midIndex)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// MSS / BOS
+//---------------------------------------------------------------------------------------------------------------------{
+
+var MarketState msState = MarketState.new()
+
+Swing msHigh = switch msTerm
+    'Short Term' => stHigh
+    'Long Term'  => ltHigh
+    => itHigh
+
+Swing msLow = switch msTerm
+    'Short Term' => stLow
+    'Long Term'  => ltLow
+    => itLow
+
+float upSrc = msBreakSrc == 'Close' ? close : high
+float dnSrc = msBreakSrc == 'Close' ? close : low
+
+int bearKind = msLow.checkBreak(false, msState, dnSrc)
+int bullKind = msHigh.checkBreak(true, msState, upSrc)
+
+if bearKind > 0
+    drawStructure(msLow, false, bearKind)
+if bullKind > 0
+    drawStructure(msHigh, true, bullKind)
+
+bool bullMSS = bullKind == 2
+bool bullBOS = bullKind == 1
+bool bearMSS = bearKind == 2
+bool bearBOS = bearKind == 1
+
+//---------------------------------------------------------------------------------------------------------------------}
+// SMT Divergence — misma lógica que "SMT Divergences [LuxAlgo]"
+//---------------------------------------------------------------------------------------------------------------------{
+
+var string tk1 = array.last(str.split(sym1, ':'))
+var string tk2 = array.last(str.split(sym2, ':'))
+
+smtText(bool a, bool b) =>
+    string t = smtPrefix ? 'SMT ' : ''
+    if a
+        t += tk1
+    if b
+        t += (a ? ' | ' : '') + tk2
+    t
+
+// Igual que get_divergence() de LuxAlgo:
+// solo compara cuando el gráfico Y el símbolo comparado marcan un pivote nuevo en la MISMA vela.
+// Si el gráfico hace un pivote más extremo sin pivote del comparado, se reinicia la referencia.
+// Devuelve [hay SMT, x del pivote anterior, precio del pivote anterior]
+getDivergence(bool isHigh, float y2, float symY2) =>
+    var float y1    = na
+    var float symY1 = na
+    var int   x1    = na
+    int   prevX   = x1
+    float prevY   = y1
+    float y2Prev  = y2[1]
+    float symPrev = symY2[1]
+    bool  found   = false
+    bool  mainNew = y2 != y2Prev
+    bool  symNew  = symY2 != symPrev
+    bool  beyond  = isHigh ? y2 > y2Prev : y2 < y2Prev
+    if mainNew and symNew
+        if (y2 - y1) * (symY2 - symY1) < 0
+            found := true
+        symY1 := symY2
+        y1    := y2
+        x1    := bar_index - smtLen
+    else if beyond
+        symY1 := na
+        y1    := y2
+        x1    := bar_index - smtLen
+    [found, prevX, prevY]
+
+// Datos de los símbolos comparados (mismo timeframe, sin lookahead)
+[h1, l1] = request.security(sym1, timeframe.period, [high, low])
+[h2, l2] = request.security(sym2, timeframe.period, [high, low])
+
+// Correlación inversa (opcional, desactivada = igual que LuxAlgo)
+float cHi1 = inv1 ? -l1 : h1
+float cLo1 = inv1 ? -h1 : l1
+float cHi2 = inv2 ? -l2 : h2
+float cLo2 = inv2 ? -h2 : l2
+
+// Pivotes del gráfico y de los comparados (fixnan mantiene el último pivote)
+float ph     = fixnan(ta.pivothigh(smtLen, smtLen))
+float pl     = fixnan(ta.pivotlow(smtLen, smtLen))
+float symPH1 = fixnan(ta.pivothigh(cHi1, smtLen, smtLen))
+float symPL1 = fixnan(ta.pivotlow(cLo1, smtLen, smtLen))
+float symPH2 = fixnan(ta.pivothigh(cHi2, smtLen, smtLen))
+float symPL2 = fixnan(ta.pivotlow(cLo2, smtLen, smtLen))
+
+[bear1, bear1X, bear1Y] = getDivergence(true,  ph, symPH1)
+[bull1, bull1X, bull1Y] = getDivergence(false, pl, symPL1)
+[bear2, bear2X, bear2Y] = getDivergence(true,  ph, symPH2)
+[bull2, bull2X, bull2Y] = getDivergence(false, pl, symPL2)
+
+bool smtBear1  = useSym1 and bear1
+bool smtBull1  = useSym1 and bull1
+bool smtBear2  = useSym2 and bear2
+bool smtBull2  = useSym2 and bull2
+bool smtBear   = smtBear1 or smtBear2
+bool smtBull   = smtBull1 or smtBull2
+bool phChanged = ph != ph[1]
+int  pivotBar  = bar_index - smtLen
+
+if showSMT
+    // Una línea por símbolo, como LuxAlgo
+    if smtBear1
+        line.new(pivotBar, ph, bear1X, bear1Y, color = smtBearColor, style = smtStyle, width = smtWidth)
+    if smtBear2
+        line.new(pivotBar, ph, bear2X, bear2Y, color = smtBearColor, style = smtStyle, width = smtWidth)
+    if smtBull1
+        line.new(pivotBar, pl, bull1X, bull1Y, color = smtBullColor, style = smtStyle, width = smtWidth)
+    if smtBull2
+        line.new(pivotBar, pl, bull2X, bull2Y, color = smtBullColor, style = smtStyle, width = smtWidth)
+
+    // Etiquetas con la misma regla que LuxAlgo: si en la vela cambia el pivote alto, solo se etiqueta el alto
+    if phChanged
+        if smtBear
+            label.new(pivotBar, ph, smtText(smtBear1, smtBear2), color = smtBearColor, textcolor = color.white, style = label.style_label_down, size = smtSize, tooltip = 'SMT en máximos (bajista)')
+    else
+        if smtBull
+            label.new(pivotBar, pl, smtText(smtBull1, smtBull2), color = smtBullColor, textcolor = color.white, style = label.style_label_up, size = smtSize, tooltip = 'SMT en mínimos (alcista)')
+
+//---------------------------------------------------------------------------------------------------------------------}
+// Señal combinada: SMT y después MSS en la misma dirección
+//---------------------------------------------------------------------------------------------------------------------{
+
+var int lastBullSmtBar = na
+var int lastBearSmtBar = na
+
+if smtBull
+    lastBullSmtBar := bar_index
+if smtBear
+    lastBearSmtBar := bar_index
+
+bool comboLong  = bullMSS and not na(lastBullSmtBar) and bar_index - lastBullSmtBar <= comboBars
+bool comboShort = bearMSS and not na(lastBearSmtBar) and bar_index - lastBearSmtBar <= comboBars
+
+if comboLong
+    lastBullSmtBar := na
+if comboShort
+    lastBearSmtBar := na
+
+plotshape(showCombo and comboLong,  'SMT + MSS alcista', shape.triangleup,   location.belowbar, mssBullColor, size = size.small)
+plotshape(showCombo and comboShort, 'SMT + MSS bajista', shape.triangledown, location.abovebar, mssBearColor, size = size.small)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// Sesiones Tokio / Londres / Nueva York (solo visual, independiente del resto)
+//---------------------------------------------------------------------------------------------------------------------{
+
+color sesNone = color.new(#000000, 100)
+sesSize       = textSize(sesTxtSz)
+
+// Caja de sesión que crece con su rango y nombre centrado debajo
+drawSession(bool show, bool inS, string name, array<box> bxs, array<label> lbs) =>
+    var box   b  = na
+    var label lb = na
+    bool started = inS and not inS[1]
+    if show and started
+        b  := box.new(bar_index, high, bar_index, low, border_color = sesNone, bgcolor = sesBg)
+        lb := label.new(bar_index, low, name, style = label.style_label_up, color = sesNone, textcolor = sesText, size = sesSize)
+        bxs.push(b)
+        lbs.push(lb)
+    else if show and inS and not na(b)
+        float bot = math.min(b.get_bottom(), low)
+        b.set_top(math.max(b.get_top(), high))
+        b.set_bottom(bot)
+        b.set_right(bar_index)
+        lb.set_xy(b.get_left() + int((bar_index - b.get_left()) / 2), bot)
+    inS
+
+bool inS1  = not na(time(timeframe.period, s1Sess, s1Tz))
+bool inS2  = not na(time(timeframe.period, s2Sess, s2Tz))
+bool inS3  = not na(time(timeframe.period, s3Sess, s3Tz))
+bool sesTf = timeframe.in_seconds() <= 3600   // solo en gráficos de 1 hora o menos
+
+var array<box>   sesBoxes  = array.new<box>()
+var array<label> sesLabels = array.new<label>()
+drawSession(sesShow and s1On and sesTf, inS1, s1Name, sesBoxes, sesLabels)
+drawSession(sesShow and s2On and sesTf, inS2, s2Name, sesBoxes, sesLabels)
+drawSession(sesShow and s3On and sesTf, inS3, s3Name, sesBoxes, sesLabels)
+
+// Solo se conservan las sesiones de los últimos días (límite de dibujos)
+while sesBoxes.size() > sesKeep * 3
+    sesBoxes.shift().delete()
+while sesLabels.size() > sesKeep * 3
+    sesLabels.shift().delete()
+
+//---------------------------------------------------------------------------------------------------------------------}
+// Alertas
+//---------------------------------------------------------------------------------------------------------------------{
+
+alertcondition(bullMSS, 'MSS alcista', 'MSS alcista en {{ticker}} ({{interval}}) - cierre {{close}}')
+alertcondition(bearMSS, 'MSS bajista', 'MSS bajista en {{ticker}} ({{interval}}) - cierre {{close}}')
+alertcondition(bullBOS, 'BOS alcista', 'BOS alcista en {{ticker}} ({{interval}}) - cierre {{close}}')
+alertcondition(bearBOS, 'BOS bajista', 'BOS bajista en {{ticker}} ({{interval}}) - cierre {{close}}')
+alertcondition(smtBull, 'SMT alcista', 'SMT alcista (mínimos) en {{ticker}} ({{interval}})')
+alertcondition(smtBear, 'SMT bajista', 'SMT bajista (máximos) en {{ticker}} ({{interval}})')
+alertcondition(comboLong,  'SMT + MSS alcista', 'SMT alcista + MSS alcista en {{ticker}} ({{interval}}) - cierre {{close}}')
+alertcondition(comboShort, 'SMT + MSS bajista', 'SMT bajista + MSS bajista en {{ticker}} ({{interval}}) - cierre {{close}}')
+alertcondition(bullMSS or bearMSS or bullBOS or bearBOS or smtBull or smtBear, 'Cualquier señal', 'Nueva señal SMT/MSS/BOS en {{ticker}} ({{interval}})')
+
+//---------------------------------------------------------------------------------------------------------------------}
