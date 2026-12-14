@@ -4,6 +4,7 @@
 |---|---|
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
+| [`Zonas_Oferta_Demanda_MTF.pine`](Zonas_Oferta_Demanda_MTF.pine) | Zonas de oferta/demanda con BOS/CHoCH, señales COMPRA/VENTA filtradas por MTF, alertas para Alertsify e **IFVG** configurables. |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
@@ -133,6 +134,25 @@ Los tres mercados de prueba estuvieron sobre todo en tendencia alcista, lo que f
 ### Alertas
 
 Nuevo OB alcista/bajista · Nuevo OB A+ · Precio vuelve a un OB alcista/bajista · Precio vuelve a un OB A+ · Precio vuelve a una zona BUY/SELL.
+
+
+---
+
+## Zonas Oferta/Demanda MTF · IFVG
+
+Se han añadido **IFVG (Inverse Fair Value Gaps)** como un bloque independiente. Las zonas, BOS/CHoCH, filtros MTF, señales COMPRA/VENTA, panel y el `alert()` de Alertsify funcionan exactamente igual que antes. El único cambio fuera del bloque es `max_boxes_count` (de 80 a 500) y `max_lines_count=500`, para que TradingView nunca tenga que borrar cajas antiguas.
+
+- **FVG alcista:** el mínimo de la vela actual queda por encima del máximo de hace 2 velas. Si una vela **cierra por debajo** de su suelo, pasa a ser **IFVG bajista** (resistencia).
+- **FVG bajista:** el máximo de la vela actual queda por debajo del mínimo de hace 2 velas. Si una vela **cierra por encima** de su techo, pasa a ser **IFVG alcista** (soporte).
+- **Invalidación:** cierre al otro lado de la IFVG (o mecha, o nunca, según el ajuste).
+- **Retesteo:** el primer toque de cada IFVG que cierra a favor.
+- Todo se calcula al cierre de vela, así que no repinta.
+
+Ajustes en tres grupos: **IFVG · detección** (dirección, hueco mín./máx. en ATR, vela central, cierre o mecha, antigüedad, cantidad, invalidación, vida máxima), **IFVG · estilo** (colores, transparencias, borde, extensión, punto de inicio, línea del 50 %, textos, rombo de retesteo) e **IFVG · FVG aún sin invertir**.
+
+Alertas: *IFVG alcista nueva*, *IFVG bajista nueva*, *Retesteo de IFVG alcista* y *Retesteo de IFVG bajista*. Son `alertcondition()`, así que la alerta "Cualquier llamada a la función alert()" de Alertsify no las recibe.
+
+Con NQ en 5 minutos (60 días de Yahoo) salen unas 27 IFVG al día con hueco mínimo de 0,25 ATR, 13 con 0,5 ATR (valor por defecto), 6 con 0,75 y 3 con 1 ATR. Es solo densidad de dibujo, no una medida de acierto.
 
 ---
 

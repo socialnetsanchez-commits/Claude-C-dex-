@@ -1,5 +1,7 @@
 //@version=6
-indicator("Zonas Oferta/Demanda MTF (experimental)", shorttitle="Zonas Oferta/Demanda", overlay=true, max_boxes_count=80, max_labels_count=150)
+indicator("Zonas Oferta/Demanda MTF (experimental)", shorttitle="Zonas Oferta/Demanda", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=150)
+// IFVG: max_boxes_count pasa de 80 a 500 y se añade max_lines_count para que las cajas
+// y líneas de las IFVG nunca obliguen a TradingView a borrar cajas antiguas (zonas incluidas).
 
 // Zonas heurísticas: última vela contraria antes de una ruptura confirmada
 // de estructura con desplazamiento. No representan órdenes reales del libro.
@@ -75,6 +77,50 @@ float stopBufferPts = input.float(0.0, "Margen del stop fuera de la zona (puntos
 float tpPoints = input.float(200.0, "Take profit {{tp}} (puntos desde la entrada)", minval=0.25, step=0.25, group=GROUP_ALERTS, tooltip="{{tp}} = cierre de la vela de señal ± estos puntos.")
 string buyMsgTpl = input.text_area('{"side":"buy","symbol":"{{ticker}}","qty":{{qty}},"entry":{{entry}},"stop":{{stop}},"tp":{{tp}}}', "Mensaje COMPRA", group=GROUP_ALERTS, tooltip="Pega aquí la plantilla de Alertsify. Variables: {{side}} {{ticker}} {{tickerid}} {{exchange}} {{interval}} {{close}} {{entry}} {{stop}} {{tp}} {{risk}} {{zone_top}} {{zone_bottom}} {{score}} {{qty}} {{time}}")
 string sellMsgTpl = input.text_area('{"side":"sell","symbol":"{{ticker}}","qty":{{qty}},"entry":{{entry}},"stop":{{stop}},"tp":{{tp}}}', "Mensaje VENTA", group=GROUP_ALERTS, tooltip="Mismas variables que el mensaje de compra.")
+
+// ─── IFVG (Inverse Fair Value Gaps) · inputs ───────────────────────────────
+// Bloque añadido e independiente: no cambia zonas, estructura, filtros, señales,
+// etiquetas, panel ni el alert() de Alertsify.
+string GROUP_IFVG = "IFVG · detección"
+string GROUP_IFVG_STYLE = "IFVG · estilo"
+string GROUP_IFVG_FVG = "IFVG · FVG aún sin invertir"
+
+bool ifvgOn = input.bool(true, "Activar IFVG", group=GROUP_IFVG, tooltip="FVG alcista que pierde su suelo = IFVG bajista (resistencia). FVG bajista que supera su techo = IFVG alcista (soporte). Desactivarlo no cambia nada del resto del indicador.")
+string ifvgDirIn = input.string("Ambas", "Mostrar", options=["Ambas", "Solo alcistas (soporte)", "Solo bajistas (resistencia)"], group=GROUP_IFVG)
+float ifvgMinAtr = input.float(0.5, "Hueco mínimo del FVG (× ATR)", minval=0.0, maxval=5.0, step=0.05, group=GROUP_IFVG, tooltip="0 = sin mínimo. Descarta huecos diminutos que no aportan.")
+float ifvgMaxAtr = input.float(0.0, "Hueco máximo del FVG (× ATR)", minval=0.0, maxval=20.0, step=0.5, group=GROUP_IFVG, tooltip="0 = sin máximo. Sirve para descartar huecos enormes de apertura o noticias.")
+int ifvgAtrLen = input.int(14, "Periodo ATR del filtro IFVG", minval=2, group=GROUP_IFVG)
+bool ifvgNeedBody = input.bool(false, "Vela central a favor del hueco", group=GROUP_IFVG, tooltip="FVG alcista solo si la vela central es alcista, y FVG bajista solo si es bajista.")
+string ifvgInvertIn = input.string("Cierre", "Inversión confirmada por", options=["Cierre", "Mecha"], group=GROUP_IFVG, tooltip="Cierre: una vela cierra al otro lado del FVG (lo habitual). Mecha: basta con que la mecha lo atraviese.")
+int ifvgMaxAge = input.int(150, "Barras máximas para invertirse", minval=1, maxval=2000, group=GROUP_IFVG, tooltip="Un FVG que no se invierte en este número de barras se descarta.")
+int ifvgPendingMax = input.int(20, "FVG vigilados por lado", minval=1, maxval=50, group=GROUP_IFVG)
+int ifvgKeep = input.int(5, "IFVG por lado", minval=1, maxval=50, group=GROUP_IFVG)
+string ifvgInvalidIn = input.string("Cierre", "Invalidación de la IFVG", options=["Cierre", "Mecha", "Nunca"], group=GROUP_IFVG, tooltip="IFVG alcista: cierre (o mecha) por debajo de su suelo. IFVG bajista: cierre (o mecha) por encima de su techo.")
+string ifvgOnInvalidIn = input.string("Borrar", "Al invalidarse", options=["Borrar", "Mantener atenuada"], group=GROUP_IFVG)
+int ifvgMaxLife = input.int(0, "Vida máxima de la IFVG (barras)", minval=0, group=GROUP_IFVG, tooltip="0 = sin límite. Al cumplirse se trata igual que una IFVG invalidada.")
+
+color ifvgBullColor = input.color(color.blue, "Color alcista / bajista", inline="icol", group=GROUP_IFVG_STYLE)
+color ifvgBearColor = input.color(color.purple, "", inline="icol", group=GROUP_IFVG_STYLE)
+int ifvgFillTransp = input.int(82, "Transparencia del relleno", minval=0, maxval=100, group=GROUP_IFVG_STYLE)
+int ifvgDeadTransp = input.int(94, "Transparencia si está invalidada", minval=0, maxval=100, group=GROUP_IFVG_STYLE)
+int ifvgBorderTransp = input.int(30, "Transparencia del borde", minval=0, maxval=100, group=GROUP_IFVG_STYLE)
+int ifvgBorderWidth = input.int(1, "Grosor del borde", minval=0, maxval=5, group=GROUP_IFVG_STYLE)
+string ifvgBorderStyleIn = input.string("Discontinuo", "Estilo del borde", options=["Sólido", "Discontinuo", "Punteado"], group=GROUP_IFVG_STYLE)
+bool ifvgExtend = input.bool(true, "Extender a la derecha", group=GROUP_IFVG_STYLE, tooltip="Desactivado: la caja llega solo hasta la vela actual.")
+string ifvgStartIn = input.string("Origen del FVG", "Dibujar desde", options=["Origen del FVG", "Vela de inversión"], group=GROUP_IFVG_STYLE)
+bool ifvgShowMid = input.bool(true, "Línea del 50 %", inline="imid", group=GROUP_IFVG_STYLE)
+string ifvgMidStyleIn = input.string("Punteado", "", options=["Sólido", "Discontinuo", "Punteado"], inline="imid", group=GROUP_IFVG_STYLE)
+bool ifvgShowText = input.bool(true, "Mostrar texto", group=GROUP_IFVG_STYLE)
+string ifvgBullText = input.string("IFVG ▲", "Texto alcista", group=GROUP_IFVG_STYLE)
+string ifvgBearText = input.string("IFVG ▼", "Texto bajista", group=GROUP_IFVG_STYLE)
+string ifvgTextSizeIn = input.string("Diminuto", "Tamaño del texto", options=["Diminuto", "Pequeño", "Normal", "Grande", "Enorme", "Auto"], group=GROUP_IFVG_STYLE)
+string ifvgTextAlignIn = input.string("Derecha", "Posición del texto", options=["Izquierda", "Centro", "Derecha"], group=GROUP_IFVG_STYLE)
+bool ifvgShowRetest = input.bool(false, "Marcar retesteo (rombo)", group=GROUP_IFVG_STYLE, tooltip="Primer toque de cada IFVG con cierre a favor. Las alertas de retesteo funcionan aunque esto esté desactivado.")
+
+bool fvgShowPending = input.bool(false, "Mostrar FVG vigilados", group=GROUP_IFVG_FVG, tooltip="Dibuja los FVG que todavía no se han invertido (según 'Mostrar' y los filtros de tamaño). Al invertirse se convierten en IFVG.")
+color fvgBullColor = input.color(color.gray, "Color alcista / bajista", inline="fcol", group=GROUP_IFVG_FVG)
+color fvgBearColor = input.color(color.gray, "", inline="fcol", group=GROUP_IFVG_FVG)
+int fvgFillTransp = input.int(90, "Transparencia del relleno", minval=0, maxval=100, group=GROUP_IFVG_FVG)
 
 // Conversión de las opciones de texto a constantes de Pine
 f_size(string s) =>
@@ -329,3 +375,171 @@ if barstate.islast and showPanel
     table.cell(panel, 1, 3, structureBias == 1 ? "ALCISTA" : structureBias == -1 ? "BAJISTA" : "SIN SESGO", text_color=structureBias == 1 ? demandColor : structureBias == -1 ? supplyColor : color.gray, text_size=panelSize)
 else if barstate.islast and not showPanel
     table.clear(panel, 0, 0, 1, 3)
+
+// ═════════════════════ IFVG (Inverse Fair Value Gaps) ═════════════════════
+// Bloque independiente: solo lee precios y sus propios inputs. No modifica ninguna
+// variable, caja, etiqueta, panel ni alerta de las zonas de oferta/demanda, y no usa
+// alert(), así que el webhook de Alertsify recibe exactamente lo mismo que antes.
+// FVG alcista: mínimo de la vela actual > máximo de hace 2 velas.
+// FVG bajista: máximo de la vela actual < mínimo de hace 2 velas.
+// Si una vela cierra (o mete la mecha, según el ajuste) al otro lado del FVG, este
+// cambia de papel: el alcista pasa a resistencia y el bajista a soporte.
+// Todo se evalúa al cierre de vela, así que no repinta.
+
+type IfvgGap
+    float top
+    float bottom
+    int left
+    int start
+    bool active = true
+    bool retested = false
+    box area
+    line mid
+
+float ifvgAtr = ta.atr(ifvgAtrLen)
+float ifvgH2 = high[2]
+float ifvgL2 = low[2]
+bool ifvgMidUp = close[1] > open[1]
+bool ifvgMidDn = close[1] < open[1]
+bool ifvgWantBull = ifvgDirIn != "Solo bajistas (resistencia)"
+bool ifvgWantBear = ifvgDirIn != "Solo alcistas (soporte)"
+string ifvgBorderStyle = f_borderStyle(ifvgBorderStyleIn)
+string ifvgMidStyle = f_borderStyle(ifvgMidStyleIn)
+string ifvgTextSize = f_size(ifvgTextSizeIn)
+string ifvgTextAlign = f_align(ifvgTextAlignIn)
+
+// Borra los dibujos de un FVG / IFVG
+f_ifvgRemove(IfvgGap g) =>
+    if not na(g.area)
+        box.delete(g.area)
+    if not na(g.mid)
+        line.delete(g.mid)
+
+// IFVG invalidada en modo "Mantener atenuada": se corta en esta vela y se apaga
+f_ifvgFreeze(IfvgGap g, color col) =>
+    g.active := false
+    if not na(g.area)
+        box.set_extend(g.area, extend.none)
+        box.set_right(g.area, bar_index)
+        box.set_bgcolor(g.area, color.new(col, ifvgDeadTransp))
+        box.set_border_color(g.area, color.new(col, math.min(100, ifvgBorderTransp + 40)))
+        box.set_text_color(g.area, color.new(col, 50))
+    if not na(g.mid)
+        line.set_extend(g.mid, extend.none)
+        line.set_x2(g.mid, bar_index)
+
+// FVG recién formado que queda vigilado hasta invertirse o caducar
+f_fvgNew(float top, float bottom, color col) =>
+    box b = na
+    if fvgShowPending
+        b := box.new(bar_index - 1, top, bar_index, bottom, xloc=xloc.bar_index, border_color=color.new(col, 60), border_width=1, border_style=line.style_dotted, bgcolor=color.new(col, fvgFillTransp), text=ifvgShowText ? "FVG" : "", text_color=color.new(col, 30), text_size=ifvgTextSize, text_halign=text.align_left)
+    IfvgGap.new(top=top, bottom=bottom, left=bar_index - 1, start=bar_index, area=b)
+
+// IFVG nueva a partir de un FVG invertido en esta vela
+f_ifvgCreate(float top, float bottom, int originLeft, color col, string txt) =>
+    int x1 = ifvgStartIn == "Vela de inversión" ? bar_index : originLeft
+    string ext = ifvgExtend ? extend.right : extend.none
+    box b = box.new(x1, top, bar_index, bottom, xloc=xloc.bar_index, extend=ext, border_color=color.new(col, ifvgBorderTransp), border_width=ifvgBorderWidth, border_style=ifvgBorderStyle, bgcolor=color.new(col, ifvgFillTransp), text=ifvgShowText ? txt : "", text_color=col, text_size=ifvgTextSize, text_halign=ifvgTextAlign)
+    line m = na
+    if ifvgShowMid
+        float mp = (top + bottom) / 2
+        m := line.new(x1, mp, bar_index, mp, xloc=xloc.bar_index, extend=ext, color=color.new(col, ifvgBorderTransp), style=ifvgMidStyle, width=1)
+    IfvgGap.new(top=top, bottom=bottom, left=x1, start=bar_index, area=b, mid=m)
+
+// Revisa las IFVG de un lado (dir 1 = alcistas/soporte, -1 = bajistas/resistencia):
+// invalidación, vida máxima y primer retesteo. Devuelve true si hubo retesteo.
+f_ifvgUpdate(array<IfvgGap> zones, int dir, color col) =>
+    bool retest = false
+    int n = array.size(zones)
+    if n > 0
+        for i = n - 1 to 0
+            IfvgGap g = array.get(zones, i)
+            if g.active
+                bool brokenClose = dir == 1 ? close < g.bottom : close > g.top
+                bool brokenWick = dir == 1 ? low < g.bottom : high > g.top
+                bool broken = ifvgInvalidIn == "Cierre" ? brokenClose : ifvgInvalidIn == "Mecha" ? brokenWick : false
+                bool expired = ifvgMaxLife > 0 and bar_index - g.start >= ifvgMaxLife
+                if broken or expired
+                    if ifvgOnInvalidIn == "Borrar"
+                        f_ifvgRemove(g)
+                        array.remove(zones, i)
+                    else
+                        f_ifvgFreeze(g, col)
+                else
+                    if not ifvgExtend
+                        box.set_right(g.area, bar_index)
+                        if not na(g.mid)
+                            line.set_x2(g.mid, bar_index)
+                    bool touched = dir == 1 ? low <= g.top : high >= g.bottom
+                    bool held = dir == 1 ? close > g.top : close < g.bottom
+                    if not g.retested and touched and held
+                        g.retested := true
+                        retest := true
+    retest
+
+// Revisa los FVG vigilados de un lado. gapBull = true: FVG alcistas, que se invierten
+// al perder el suelo. Los caducados se descartan y los invertidos pasan a IFVG.
+f_ifvgCheckPending(array<IfvgGap> gaps, array<IfvgGap> target, bool gapBull, color col, string txt) =>
+    bool created = false
+    int n = array.size(gaps)
+    if n > 0
+        for i = n - 1 to 0
+            IfvgGap g = array.get(gaps, i)
+            bool invClose = gapBull ? close < g.bottom : close > g.top
+            bool invWick = gapBull ? low < g.bottom : high > g.top
+            bool inverted = ifvgInvertIn == "Cierre" ? invClose : invWick
+            bool tooOld = bar_index - g.start > ifvgMaxAge
+            if inverted or tooOld
+                f_ifvgRemove(g)
+                array.remove(gaps, i)
+                if inverted and not tooOld
+                    array.push(target, f_ifvgCreate(g.top, g.bottom, g.left, col, txt))
+                    created := true
+                    if array.size(target) > ifvgKeep
+                        f_ifvgRemove(array.shift(target))
+            else if not na(g.area)
+                box.set_right(g.area, bar_index)
+    created
+
+var array<IfvgGap> fvgUpPending = array.new<IfvgGap>()   // FVG alcistas → IFVG bajista
+var array<IfvgGap> fvgDnPending = array.new<IfvgGap>()   // FVG bajistas → IFVG alcista
+var array<IfvgGap> ifvgBullZones = array.new<IfvgGap>()  // IFVG alcistas (soporte)
+var array<IfvgGap> ifvgBearZones = array.new<IfvgGap>()  // IFVG bajistas (resistencia)
+
+bool ifvgNewBull = false
+bool ifvgNewBear = false
+bool ifvgBullRetest = false
+bool ifvgBearRetest = false
+
+if ifvgOn and barstate.isconfirmed and not na(ifvgAtr)
+    // 1) IFVG existentes (antes de crear las nuevas, para no evaluarlas en su propia vela)
+    ifvgBullRetest := f_ifvgUpdate(ifvgBullZones, 1, ifvgBullColor)
+    ifvgBearRetest := f_ifvgUpdate(ifvgBearZones, -1, ifvgBearColor)
+    // 2) FVG vigilados que se invierten en esta vela
+    if ifvgWantBull
+        ifvgNewBull := f_ifvgCheckPending(fvgDnPending, ifvgBullZones, false, ifvgBullColor, ifvgBullText)
+    if ifvgWantBear
+        ifvgNewBear := f_ifvgCheckPending(fvgUpPending, ifvgBearZones, true, ifvgBearColor, ifvgBearText)
+    // 3) FVG nuevos formados con esta vela
+    float gapUp = low - ifvgH2
+    float gapDn = ifvgL2 - high
+    float minGap = ifvgAtr * ifvgMinAtr
+    float maxGap = ifvgMaxAtr > 0 ? ifvgAtr * ifvgMaxAtr : na
+    bool okUp = ifvgWantBear and gapUp > 0 and gapUp >= minGap and (na(maxGap) or gapUp <= maxGap) and (not ifvgNeedBody or ifvgMidUp)
+    bool okDn = ifvgWantBull and gapDn > 0 and gapDn >= minGap and (na(maxGap) or gapDn <= maxGap) and (not ifvgNeedBody or ifvgMidDn)
+    if okUp
+        array.push(fvgUpPending, f_fvgNew(low, ifvgH2, fvgBullColor))
+        if array.size(fvgUpPending) > ifvgPendingMax
+            f_ifvgRemove(array.shift(fvgUpPending))
+    if okDn
+        array.push(fvgDnPending, f_fvgNew(ifvgL2, high, fvgBearColor))
+        if array.size(fvgDnPending) > ifvgPendingMax
+            f_ifvgRemove(array.shift(fvgDnPending))
+
+plotshape(ifvgShowRetest and ifvgBullRetest, title="Retesteo IFVG alcista", style=shape.diamond, location=location.belowbar, color=ifvgBullColor, size=size.tiny, display=display.pane)
+plotshape(ifvgShowRetest and ifvgBearRetest, title="Retesteo IFVG bajista", style=shape.diamond, location=location.abovebar, color=ifvgBearColor, size=size.tiny, display=display.pane)
+
+alertcondition(ifvgNewBull, "IFVG alcista nueva", "Nueva IFVG alcista (soporte) en {{ticker}} ({{interval}}), cierre {{close}}")
+alertcondition(ifvgNewBear, "IFVG bajista nueva", "Nueva IFVG bajista (resistencia) en {{ticker}} ({{interval}}), cierre {{close}}")
+alertcondition(ifvgBullRetest, "Retesteo de IFVG alcista", "Retesteo de IFVG alcista (soporte) en {{ticker}} ({{interval}}), cierre {{close}}")
+alertcondition(ifvgBearRetest, "Retesteo de IFVG bajista", "Retesteo de IFVG bajista (resistencia) en {{ticker}} ({{interval}}), cierre {{close}}")
