@@ -1,0 +1,211 @@
+//@version=6
+// ─────────────────────────────────────────────────────────────────────────────
+// Day Bias Pro
+// Daily bias (bullish / bearish / neutral) for day trading.
+//   H4 structure   : +2 HH/HL | -2 LH/LL | 0 range
+//   Daily context  : +1 fast EMA > slow EMA | -1 opposite
+//   Previous close : +1 upper third | -1 lower third | 0 middle
+//   Total >= +3 BULLISH | Total <= -3 BEARISH | otherwise NEUTRAL
+// Calculated on the first bar of each day and fixed until the next one.
+// Uses only closed H1, H4 and D candles: it does not repaint.
+// ─────────────────────────────────────────────────────────────────────────────
+indicator("Day Bias Pro", "Day Bias Pro", overlay = true, max_lines_count = 10, max_labels_count = 10, max_boxes_count = 5)
+
+// ═════════════ INPUTS ═════════════
+const string G_LOGIC = "Logic"
+const string G_VIEW  = "Display"
+const string G_COLOR = "Colors"
+
+int emaFastLen = input.int(50,  "Fast EMA (Daily)", minval = 1, group = G_LOGIC)
+int emaSlowLen = input.int(200, "Slow EMA (Daily)",  minval = 2, group = G_LOGIC)
+int swingLeft  = input.int(3, "H4 swing: bars to the left", minval = 1, group = G_LOGIC)
+int swingRight = input.int(3, "H4 swing: bars to the right",   minval = 1, group = G_LOGIC, tooltip = "H4 candles needed to confirm a swing. More bars: more reliable but later swings.")
+
+bool showPrevDay = input.bool(true, "Show PDH / PDL",      group = G_VIEW)
+bool showInval   = input.bool(true, "Show invalidation",   group = G_VIEW)
+bool showBg      = input.bool(true, "Show day background",  group = G_VIEW)
+bool showPanel   = input.bool(true, "Show panel",          group = G_VIEW)
+
+color bullColor  = input.color(#5B9A8B, "Bullish",          group = G_COLOR)
+color bearColor  = input.color(#B5656B, "Bearish",          group = G_COLOR)
+color neutColor  = input.color(#8A8F98, "Neutral",          group = G_COLOR)
+color levelColor = input.color(#7C8AA5, "PDH / PDL",        group = G_COLOR)
+color invalColor = input.color(#C29B5F, "Invalidation",     group = G_COLOR)
+color warnColor  = input.color(#F2CC4D, "Invalidated warning", group = G_COLOR)
+
+// ═════════════ CHECKS ═════════════
+// Invalidation is measured on H1 closes: the chart must be H1 or lower.
+if timeframe.in_seconds() > 3600
+    runtime.error("Day Bias Pro: use an H1 or lower chart.")
+if not chart.is_standard
+    runtime.error("Day Bias Pro: use standard candles (no Heikin Ashi, Renko, etc.).")
+
+// ═════════════ HIGHER TIMEFRAME DATA ═════════════
+// With lookahead_off, historical bars return the last closed higher timeframe candle, but
+// realtime bars return the developing one. So each function returns the current and the
+// previous [1] value plus the closing time, and pick() always takes the one from the
+// last candle ALREADY CLOSED when the chart bar opened.
+pick(bool isClosed, float current, float previous) =>
+    isClosed ? current : previous
+
+// Daily: EMA trend, position of the close, high and low
+dailyData() =>
+    float emaFast  = ta.ema(close, emaFastLen)
+    float emaSlow  = ta.ema(close, emaSlowLen)
+    float trendPts = emaFast > emaSlow ? 1 : emaFast < emaSlow ? -1 : 0
+    float dayRange = high - low
+    float closePts = dayRange <= 0 ? 0 : close >= high - dayRange / 3 ? 1 : close <= low + dayRange / 3 ? -1 : 0
+    [time_close, trendPts, trendPts[1], closePts, closePts[1], high, high[1], low, low[1]]
+
+// H4: compares the last two confirmed swing highs and swing lows
+h4Data() =>
+    var float lastHigh = na
+    var float prevHigh = na
+    var float lastLow  = na
+    var float prevLow  = na
+    float ph = ta.pivothigh(high, swingLeft, swingRight)
+    float pl = ta.pivotlow(low, swingLeft, swingRight)
+    if not na(ph)
+        prevHigh := lastHigh
+        lastHigh := ph
+    if not na(pl)
+        prevLow := lastLow
+        lastLow := pl
+    // If the H4 close already broke the swing holding the structure, it counts as a range
+    bool isBull = lastHigh > prevHigh and lastLow > prevLow and close >= lastLow
+    bool isBear = lastHigh < prevHigh and lastLow < prevLow and close <= lastHigh
+    float structPts = isBull ? 2 : isBear ? -2 : 0
+    [time_close, structPts, structPts[1], lastHigh, lastHigh[1], lastLow, lastLow[1]]
+
+// Futures use the last traded price, not the settlement (which is published later and
+// could change the daily close after the bias has been fixed).
+string sym = ticker.modify(syminfo.tickerid, settlement_as_close = settlement_as_close.off)
+
+[dEnd, dTrend0, dTrend1, dClose0, dClose1, dHigh0, dHigh1, dLow0, dLow1] = request.security(sym, "1D", dailyData(), lookahead = barmerge.lookahead_off)
+[hEnd, hStr0, hStr1, hHigh0, hHigh1, hLow0, hLow1] = request.security(sym, "240", h4Data(), lookahead = barmerge.lookahead_off)
+[h1End, h1End1, h1Close0, h1Close1] = request.security(sym, "60", [time_close, time_close[1], close, close[1]], lookahead = barmerge.lookahead_off)
+
+bool dClosed  = dEnd  <= time
+bool hClosed  = hEnd  <= time
+bool h1Closed = h1End <= time
+
+// ═════════════ BIAS CALCULATION (ONCE A DAY) ═════════════
+var int   bias        = na    // 1 bullish | -1 bearish | 0 neutral
+var int   score       = na
+var int   structPts   = na
+var int   trendPts    = na
+var int   closePts    = na
+var float pdh         = na
+var float pdl         = na
+var float invalLevel  = na
+var bool  invalidated = false
+var int   dayStart    = na
+var int   dayEnd      = na
+var float dayHigh     = na
+var float dayLow      = na
+
+bool newDay = timeframe.change("1D")
+
+if newDay
+    structPts   := int(nz(pick(hClosed, hStr0, hStr1)))
+    trendPts    := int(nz(pick(dClosed, dTrend0, dTrend1)))
+    closePts    := int(nz(pick(dClosed, dClose0, dClose1)))
+    score       := structPts + trendPts + closePts
+    bias        := score >= 3 ? 1 : score <= -3 ? -1 : 0
+    pdh         := pick(dClosed, dHigh0, dHigh1)
+    pdl         := pick(dClosed, dLow0, dLow1)
+    invalLevel  := bias == 1 ? pick(hClosed, hLow0, hLow1) : bias == -1 ? pick(hClosed, hHigh0, hHigh1) : na
+    invalidated := false
+    dayStart    := time
+    dayEnd      := nz(time_close("1D"), time + 86400000)
+    dayHigh     := high
+    dayLow      := low
+else
+    dayHigh := math.max(dayHigh, high)
+    dayLow  := math.min(dayLow, low)
+
+// ═════════════ INVALIDATION BY H1 CLOSE ═════════════
+// Last closed H1 candle; it only counts if it belongs to the current day.
+float h1Close   = pick(h1Closed, h1Close0, h1Close1)
+int   h1EndTime = h1Closed ? h1End : h1End1
+bool  isBroken  = bias == 1 ? h1Close < invalLevel : bias == -1 ? h1Close > invalLevel : false
+
+if isBroken and h1EndTime > dayStart
+    invalidated := true
+
+// Alert events
+bool biasChanged = newDay and not na(bias[1]) and bias != bias[1]
+bool invalidNow  = invalidated and not invalidated[1]
+
+// ═════════════ LINES AND BACKGROUND (CURRENT DAY ONLY) ═════════════
+color biasColor = bias == 1 ? bullColor : bias == -1 ? bearColor : neutColor
+
+newLine(color c, string lineStyle) =>
+    line.new(x1 = na, y1 = na, x2 = na, y2 = na, xloc = xloc.bar_time, color = c, style = lineStyle, width = 1)
+newTag(string txt, color c) =>
+    label.new(x = na, y = na, text = txt, xloc = xloc.bar_time, style = label.style_label_lower_left, color = color(na), textcolor = c, size = size.small)
+
+var line  pdhLine = newLine(levelColor, line.style_dashed)
+var line  pdlLine = newLine(levelColor, line.style_dashed)
+var line  invLine = newLine(invalColor, line.style_dotted)
+var label pdhTag  = newTag("PDH", levelColor)
+var label pdlTag  = newTag("PDL", levelColor)
+var label invTag  = newTag("Invalidation", invalColor)
+var box   dayBox  = box.new(left = na, top = na, right = na, bottom = na, xloc = xloc.bar_time, border_color = color(na))
+
+// Moves line and label; nothing is drawn when the level is na
+moveLevel(line ln, label tag, float level) =>
+    ln.set_xy1(dayStart, level)
+    ln.set_xy2(dayEnd, level)
+    tag.set_y(level)
+
+if newDay
+    moveLevel(pdhLine, pdhTag, showPrevDay ? pdh : na)
+    moveLevel(pdlLine, pdlTag, showPrevDay ? pdl : na)
+    moveLevel(invLine, invTag, showInval ? invalLevel : na)
+
+// Labels always stay next to the last bar
+if barstate.islast
+    pdhTag.set_x(time)
+    pdlTag.set_x(time)
+    invTag.set_x(time)
+
+// Background: covers the range of the current daily candle
+if showBg and barstate.islast and not na(dayStart)
+    dayBox.set_lefttop(dayStart, dayHigh)
+    dayBox.set_rightbottom(dayEnd, dayLow)
+    dayBox.set_bgcolor(color.new(biasColor, 94))
+
+// ═════════════ PANEL ═════════════
+signed(int n) =>
+    (n > 0 ? "+" : "") + str.tostring(n)
+
+var table panel = table.new(position.top_right, 2, 6, bgcolor = color.new(chart.bg_color, 10), frame_color = color.new(neutColor, 60), frame_width = 1)
+
+row(int r, string name, string value, color txtColor, color bg) =>
+    panel.cell(0, r, name,  text_color = color.new(chart.fg_color, 35), text_size = size.small, text_halign = text.align_left)
+    panel.cell(1, r, value, text_color = txtColor, bgcolor = bg, text_size = size.small, text_halign = text.align_right)
+
+if showPanel and barstate.islast
+    bool   ready      = not na(bias)
+    color  fg         = chart.fg_color
+    color  noBg       = color(na)
+    string biasText   = not ready ? "—" : bias == 1 ? "BULLISH" : bias == -1 ? "BEARISH" : "NEUTRAL"
+    string scoreText  = not ready ? "—" : signed(score) + "  (" + signed(structPts) + " / " + signed(trendPts) + " / " + signed(closePts) + ")"
+    string structText = not ready ? "—" : structPts > 0 ? "HH / HL" : structPts < 0 ? "LH / LL" : "Range"
+    string stateText  = not ready ? "—" : invalidated ? "BIAS INVALIDATED" : bias == 0 ? "No bias" : "Valid"
+    row(0, "Bias",         biasText,   biasColor, noBg)
+    row(1, "Score",   scoreText,  fg, noBg)
+    row(2, "H4 structure", structText, fg, noBg)
+    row(3, "PDH", na(pdh) ? "—" : str.tostring(pdh, format.mintick), fg, noBg)
+    row(4, "PDL", na(pdl) ? "—" : str.tostring(pdl, format.mintick), fg, noBg)
+    row(5, "Status", stateText, invalidated ? #1E222D : fg, invalidated ? warnColor : noBg)
+
+// ═════════════ ALERTS ═════════════
+// Hidden on the chart, visible in the data window and in alert messages
+plot(score,      "Score",   display = display.data_window)
+plot(bias,       "Bias",         display = display.data_window)
+plot(invalLevel, "Level",        display = display.data_window)
+
+alertcondition(biasChanged, "Bias change",  "Day Bias Pro | {{ticker}} | New bias: {{plot(\"Bias\")}} (1 bullish, 0 neutral, -1 bearish) | Score: {{plot(\"Score\")}}")
+alertcondition(invalidNow,  "Bias invalidated", "Day Bias Pro | {{ticker}} | BIAS INVALIDATED: H1 close beyond {{plot(\"Level\")}}")
