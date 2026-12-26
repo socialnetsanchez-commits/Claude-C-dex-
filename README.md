@@ -4,6 +4,7 @@
 |---|---|
 | [`CH_Zone_Signals.pine`](CH_Zone_Signals.pine) | **Principal: CH Zone Signals by Sanchez.** Zonas BUY/SELL de temporalidades superiores, order blocks swing, sesiones y perfil de liquidez de cada día (en vivo). |
 | [`CEP_Confirmation_Engine_Pro.pine`](CEP_Confirmation_Engine_Pro.pine) | Capa de 13 filtros para validar las señales de cualquier otro indicador. |
+| [`Day_Bias_Pro.pine`](Day_Bias_Pro.pine) | **Day Bias Pro.** Bias diario fijo (alcista, bajista o neutral) con PDH, PDL, nivel de invalidación y alertas. Para gráficos de H1 o inferiores. |
 
 > No es asesoramiento financiero. Ningún indicador garantiza resultados. Mide siempre fuera de muestra antes de arriesgar dinero.
 
