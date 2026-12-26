@@ -178,7 +178,7 @@ if showBg and barstate.islast and not na(dayStart)
 
 // ═════════════ PANEL ═════════════
 signed(int n) =>
-    str.format("{0,number,+0;-0;0}", n)
+    (n > 0 ? "+" : "") + str.tostring(n)
 
 var table panel = table.new(position.top_right, 2, 6, bgcolor = color.new(chart.bg_color, 10), frame_color = color.new(neutColor, 60), frame_width = 1)
 
