@@ -1,6 +1,6 @@
 //@version=6
 // ─────────────────────────────────────────────────────────────────────────────
-// Day Bias Pro
+// Daily Bias
 // Daily bias (bullish / bearish / neutral) for day trading.
 //   H4 structure   : +2 HH/HL | -2 LH/LL | 0 range
 //   Daily context  : +1 fast EMA > slow EMA | -1 opposite
@@ -9,7 +9,7 @@
 // Calculated on the first bar of each day and fixed until the next one.
 // Uses only closed H1, H4 and D candles: it does not repaint.
 // ─────────────────────────────────────────────────────────────────────────────
-indicator("Day Bias Pro", "Day Bias Pro", overlay = true, max_lines_count = 10, max_labels_count = 10, max_boxes_count = 5)
+indicator("Daily Bias", "Daily Bias", overlay = true, max_lines_count = 10, max_labels_count = 10, max_boxes_count = 5)
 
 // ═════════════ INPUTS ═════════════
 const string G_LOGIC = "Logic"
@@ -36,9 +36,9 @@ color warnColor  = input.color(#F2CC4D, "Invalidated warning", group = G_COLOR)
 // ═════════════ CHECKS ═════════════
 // Invalidation is measured on H1 closes: the chart must be H1 or lower.
 if timeframe.in_seconds() > 3600
-    runtime.error("Day Bias Pro: use an H1 or lower chart.")
+    runtime.error("Daily Bias: use an H1 or lower chart.")
 if not chart.is_standard
-    runtime.error("Day Bias Pro: use standard candles (no Heikin Ashi, Renko, etc.).")
+    runtime.error("Daily Bias: use standard candles (no Heikin Ashi, Renko, etc.).")
 
 // ═════════════ HIGHER TIMEFRAME DATA ═════════════
 // With lookahead_off, historical bars return the last closed higher timeframe candle, but
@@ -207,5 +207,5 @@ plot(score,      "Score",   display = display.data_window)
 plot(bias,       "Bias",         display = display.data_window)
 plot(invalLevel, "Level",        display = display.data_window)
 
-alertcondition(biasChanged, "Bias change",  "Day Bias Pro | {{ticker}} | New bias: {{plot(\"Bias\")}} (1 bullish, 0 neutral, -1 bearish) | Score: {{plot(\"Score\")}}")
-alertcondition(invalidNow,  "Bias invalidated", "Day Bias Pro | {{ticker}} | BIAS INVALIDATED: H1 close beyond {{plot(\"Level\")}}")
+alertcondition(biasChanged, "Bias change",  "Daily Bias | {{ticker}} | New bias: {{plot(\"Bias\")}} (1 bullish, 0 neutral, -1 bearish) | Score: {{plot(\"Score\")}}")
+alertcondition(invalidNow,  "Bias invalidated", "Daily Bias | {{ticker}} | BIAS INVALIDATED: H1 close beyond {{plot(\"Level\")}}")

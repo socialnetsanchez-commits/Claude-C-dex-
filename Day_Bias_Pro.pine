@@ -1,6 +1,6 @@
 //@version=6
 // ─────────────────────────────────────────────────────────────────────────────
-// Day Bias Pro
+// Daily Bias
 // Bias diario (alcista / bajista / neutral) para daytrading.
 //   Estructura H4  : +2 HH/HL | -2 LH/LL | 0 rango
 //   Contexto Daily : +1 EMA rápida > EMA lenta | -1 al revés
@@ -9,7 +9,7 @@
 // Se calcula en la primera vela de cada día y queda fijo hasta el siguiente.
 // Solo usa velas H1, H4 y D ya cerradas: no repinta.
 // ─────────────────────────────────────────────────────────────────────────────
-indicator("Day Bias Pro", "Day Bias Pro", overlay = true, max_lines_count = 10, max_labels_count = 10, max_boxes_count = 5)
+indicator("Daily Bias", "Daily Bias", overlay = true, max_lines_count = 10, max_labels_count = 10, max_boxes_count = 5)
 
 // ═════════════ INPUTS ═════════════
 const string G_LOGIC = "Lógica"
@@ -36,9 +36,9 @@ color warnColor  = input.color(#F2CC4D, "Aviso invalidado", group = G_COLOR)
 // ═════════════ COMPROBACIONES ═════════════
 // La invalidación se mide con cierres de H1: el gráfico debe ser H1 o menor.
 if timeframe.in_seconds() > 3600
-    runtime.error("Day Bias Pro: usa un gráfico de H1 o inferior.")
+    runtime.error("Daily Bias: usa un gráfico de H1 o inferior.")
 if not chart.is_standard
-    runtime.error("Day Bias Pro: usa velas normales (no Heikin Ashi, Renko, etc.).")
+    runtime.error("Daily Bias: usa velas normales (no Heikin Ashi, Renko, etc.).")
 
 // ═════════════ DATOS DE TEMPORALIDADES SUPERIORES ═════════════
 // Con lookahead_off, el histórico devuelve la última vela superior cerrada, pero en
@@ -207,5 +207,5 @@ plot(score,      "Puntuacion",   display = display.data_window)
 plot(bias,       "Bias",         display = display.data_window)
 plot(invalLevel, "Nivel",        display = display.data_window)
 
-alertcondition(biasChanged, "Cambio de bias",  "Day Bias Pro | {{ticker}} | Nuevo bias: {{plot(\"Bias\")}} (1 alcista, 0 neutral, -1 bajista) | Puntuación: {{plot(\"Puntuacion\")}}")
-alertcondition(invalidNow,  "Bias invalidado", "Day Bias Pro | {{ticker}} | BIAS INVALIDADO: cierre de H1 más allá de {{plot(\"Nivel\")}}")
+alertcondition(biasChanged, "Cambio de bias",  "Daily Bias | {{ticker}} | Nuevo bias: {{plot(\"Bias\")}} (1 alcista, 0 neutral, -1 bajista) | Puntuación: {{plot(\"Puntuacion\")}}")
+alertcondition(invalidNow,  "Bias invalidado", "Daily Bias | {{ticker}} | BIAS INVALIDADO: cierre de H1 más allá de {{plot(\"Nivel\")}}")

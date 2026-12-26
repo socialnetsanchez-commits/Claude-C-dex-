@@ -1,10 +1,10 @@
 # TITLE
 
-Day Bias Pro
+Daily Bias
 
 # DESCRIPTION (ENGLISH)
 
-Day Bias Pro gives you one clear reading at the start of each trading day: bullish, bearish or neutral. The bias is calculated once, on the first bar of the new daily candle, and stays fixed until the next day. It also shows the price level that would prove that bias wrong.
+Daily Bias gives you one clear reading at the start of each trading day: bullish, bearish or neutral. The bias is calculated once, on the first bar of the new daily candle, and stays fixed until the next day. It also shows the price level that would prove that bias wrong.
 
 I built it for day traders in forex, futures, metals and indices who want a rule-based context before looking for entries on lower timeframes.
 
@@ -65,7 +65,7 @@ This script is for educational purposes and is not financial advice. Past behavi
 
 # DESCRIPCIÓN (ESPAÑOL)
 
-Day Bias Pro te da una lectura clara al empezar cada día: alcista, bajista o neutral. El bias se calcula una sola vez, en la primera vela del nuevo día, y se mantiene fijo hasta el siguiente. También muestra el nivel de precio que demostraría que ese bias era erróneo.
+Daily Bias te da una lectura clara al empezar cada día: alcista, bajista o neutral. El bias se calcula una sola vez, en la primera vela del nuevo día, y se mantiene fijo hasta el siguiente. También muestra el nivel de precio que demostraría que ese bias era erróneo.
 
 Lo he creado para daytraders de forex, futuros, metales e índices que quieren un contexto basado en reglas antes de buscar entradas en temporalidades menores.
 
